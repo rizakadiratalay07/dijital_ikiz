@@ -80,8 +80,7 @@
     "Van": [38.49, 43.38, "Europe/Istanbul"],
     "Yalova": [40.65, 29.27, "Europe/Istanbul"],
     "Yozgat": [39.82, 34.81, "Europe/Istanbul"],
-    "Zonguldak": [41.46, 31.8, "Europe/Istanbul"],
-    "Akhisar (Manisa)": [38.9208, 27.8401, "Europe/Istanbul"]
+    "Zonguldak": [41.46, 31.8, "Europe/Istanbul"]
   },
   "A.B.D.": {
     "New York": [40.7128, -74.006, "America/New_York"],
