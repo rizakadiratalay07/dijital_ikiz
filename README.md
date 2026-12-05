@@ -26,6 +26,7 @@ Astroloji yazılımlarını yalnızca belirli bir ücret karşılığında eriş
 ### 📥 İndirme
 
 En son Dijital İkiz sürümünü aşağıdaki bağlantıdan indirebilirsiniz:
+
 👉 https://github.com/rizakadiratalay07/dijital_ikiz/releases/latest
 
 ### 📜 Lisans
