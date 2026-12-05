@@ -1,4 +1,5 @@
-# 🌌 DİJİTAL İKİZ
+<img width="970" height="320" alt="logo" src="https://github.com/user-attachments/assets/0a1a8204-9815-46a1-9cce-7d6064f9cdf1" />
+
 ### Ücretsiz ve Açık Kaynaklı Astroloji Yazılımı
 
 **Herkes İçin Astroloji: Ücretsiz, Özgür ve Erişilebilir.**
