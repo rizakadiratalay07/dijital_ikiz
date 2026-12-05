@@ -1,4 +1,4 @@
-<img width="970" height="320" alt="logo" src="https://github.com/user-attachments/assets/0a1a8204-9815-46a1-9cce-7d6064f9cdf1" />
+<img width="970" height="320" alt="logo" src="https://github.com/user-attachments/assets/eb6d8acd-1a76-44eb-95f3-91c07e857541" />
 
 ### Ücretsiz ve Açık Kaynaklı Astroloji Yazılımı
 
