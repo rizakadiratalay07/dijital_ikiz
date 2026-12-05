@@ -1,9 +1,9 @@
 # 🌌 DİJİTAL İKİZ
 ### Ücretsiz ve Açık Kaynaklı Astroloji Yazılımı
 
-**Herkes İçin Astroloji. Ücretsiz, Özgür ve Erişilebilir.**
+**Herkes İçin Astroloji: Ücretsiz, Özgür ve Erişilebilir.**
 
-Dijital İkiz, piyasadaki ücretli astroloji programlarına ücretsiz bir alternatif sunmak amacıyla Python programlama diliyle geliştirilmiş açık kaynaklı bir astroloji yazılımıdır.
+Dijital İkiz, piyasadaki ücretli astroloji programlarına ücretsiz bir alternatif sunmak amacıyla Python programlama diliyle geliştirilmiş, açık kaynaklı bir astroloji yazılımıdır.
 
 Astroloji yazılımlarının herkes tarafından erişilebilir olması gerektiğine inanıyoruz.
 
@@ -22,6 +22,11 @@ Dijital İkiz'in amacı; ücretli yazılımlara güçlü bir alternatif oluştur
 Astroloji yazılımlarını yalnızca belirli bir ücret karşılığında erişilebilen araçlar olmaktan çıkararak herkesin özgürce kullanabileceği, geliştirebileceği ve katkıda bulunabileceği yazılımlara dönüştürmek.
 
 **Dijital İkiz – Ücret Engeli Olmadan Astroloji.**
+
+### 📥 İndirme
+
+En son Dijital İkiz sürümünü aşağıdaki bağlantıdan indirebilirsiniz:
+👉 https://github.com/rizakadiratalay07/dijital_ikiz/releases/latest
 
 ### 📜 Lisans
 
