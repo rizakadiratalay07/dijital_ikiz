@@ -2,12 +2,51 @@ import calendar
 import json
 import math
 import os
-import tkinter as tk
+import shutil
 from datetime import datetime, timedelta
-from tkinter import ttk, messagebox, font as tkfont
+from functools import lru_cache
 
 import pytz
 import libephemeris as swe
+
+from kivy.config import Config
+from kivy.utils import platform
+
+MOBILE = platform in ("android", "ios")
+
+if not MOBILE:
+    Config.set("graphics", "width", "480")
+    Config.set("graphics", "height", "700")
+    Config.set("graphics", "minimum_width", "400")
+    Config.set("graphics", "minimum_height", "640")
+    Config.set("graphics", "position", "custom")
+    Config.set("graphics", "left", "40")
+    Config.set("graphics", "top", "40")
+    Config.set("input", "mouse", "mouse,disable_multitouch")
+Config.set("kivy", "exit_on_escape", "0")
+
+from kivy.app import App
+from kivy.clock import Clock
+from kivy.core.text import Label as CoreLabel, LabelBase
+from kivy.core.window import Window
+from kivy.graphics import (Color, Ellipse, Line, PopMatrix, PushMatrix, Rectangle,
+                           Rotate, RoundedRectangle, Translate, Triangle)
+from kivy.metrics import dp, sp
+from kivy.properties import BooleanProperty, NumericProperty, ObjectProperty
+from kivy.uix.anchorlayout import AnchorLayout
+from kivy.uix.behaviors import ButtonBehavior
+from kivy.uix.boxlayout import BoxLayout
+from kivy.uix.gridlayout import GridLayout
+from kivy.uix.label import Label
+from kivy.uix.popup import Popup
+from kivy.uix.recycleboxlayout import RecycleBoxLayout
+from kivy.uix.recycleview import RecycleView
+from kivy.uix.scrollview import ScrollView
+from kivy.uix.spinner import Spinner, SpinnerOption
+from kivy.uix.stencilview import StencilView
+from kivy.uix.textinput import TextInput
+from kivy.uix.widget import Widget
+from kivy.utils import get_color_from_hex
 
 ZODIAC_SIGNS = ["♈", "♉", "♊", "♋", "♌", "♍", "♎", "♏", "♐", "♑", "♒", "♓"]
 ZODIAC_NAMES = ["Koç", "Boğa", "İkizler", "Yengeç", "Aslan", "Başak",
@@ -28,23 +67,19 @@ NODE_NAMES = ("Kuzey Düğüm", "Güney Düğüm")
 SPEED_FLAG = getattr(swe, "FLG_SPEED", getattr(swe, "SEFLG_SPEED", 0))
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+FONT_DIR = os.path.join(BASE_DIR, "fonts")
 LOCATIONS_FILE = os.path.join(BASE_DIR, "konumlar.json")
-PEOPLE_FILE = os.path.join(BASE_DIR, "kisiler.json")
+PEOPLE_SEED = os.path.join(BASE_DIR, "kisiler.json")
 COMMENTS_FILE = os.path.join(BASE_DIR, "yorumlar.json")
-
-try:
-    with open(LOCATIONS_FILE, "r", encoding="utf-8") as _f:
-        LOCATIONS = json.load(_f)
-except FileNotFoundError:
-    raise SystemExit(f"Konum dosyası bulunamadı: {LOCATIONS_FILE}")
 
 DEFAULT_TRANSIT_LOC = ("Türkiye", "Antalya")
 
+# TÜM AÇI ÇİZGİLERİ AYNI KALINLIKTA (width: 1)
 ASPECTS = {
     "Kavuşum":    {"angle": 0,   "orb": 8, "color": "#2E86C1", "width": 1},
-    "Karşıt":     {"angle": 180, "orb": 8, "color": "#E03A3E", "width": 2},
-    "Üçgen":      {"angle": 120, "orb": 6, "color": "#2FA35B", "width": 2},
-    "Kare":       {"angle": 90,  "orb": 5, "color": "#E03A3E", "width": 2},
+    "Karşıt":     {"angle": 180, "orb": 8, "color": "#E03A3E", "width": 1},
+    "Üçgen":      {"angle": 120, "orb": 6, "color": "#2FA35B", "width": 1},
+    "Kare":       {"angle": 90,  "orb": 5, "color": "#E03A3E", "width": 1},
     "Altmışlık":  {"angle": 60,  "orb": 4, "color": "#2FA35B", "width": 1},
     "Yüzellilik": {"angle": 150, "orb": 3, "color": "#2E86C1", "width": 1},
 }
@@ -60,11 +95,76 @@ C = {
     "natal": "#111827", "transit": "#C026D3",
     "ring_zodiac": "#EEF1F7", "ring_transit": "#FCF3FE",
     "ring_natal": "#FFFFFF", "ring_house": "#F6F7FA",
-    "house_line": "#CBD1DC", "danger": "#E03A3E",
+    "house_line": "#CBD1DC", "danger": "#E03A3E", "selected": "#E8F1FD",
 }
 ELEMENT_COLORS = ["#E5484D", "#2F9E62", "#E8920C", "#2B7FE0"]
 
-FONT_UI = FONT_SYM = "TkDefaultFont"
+
+def load_json(path, kind):
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, kind) else kind()
+    except Exception:
+        return kind()
+
+
+LOCATIONS = load_json(LOCATIONS_FILE, dict)
+COMMENTS = load_json(COMMENTS_FILE, dict)
+
+
+def find_file(paths):
+    for p in paths:
+        if p and os.path.exists(p):
+            return p
+    return None
+
+
+def setup_fonts():
+    # ÖNEMLİ: BASE_DIR (kod dizini) önce denenir. Böylece kullanıcı DejaVuSans.ttf
+    # ve DejaVuSans-Bold.ttf dosyalarını kodun yanına koyduğunda bulunur.
+    regular = find_file([
+        os.path.join(BASE_DIR, "DejaVuSans.ttf"),
+        os.path.join(FONT_DIR, "DejaVuSans.ttf"),
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/TTF/DejaVuSans.ttf",
+        "C:/Windows/Fonts/seguisym.ttf",
+        "C:/Windows/Fonts/segoeui.ttf",
+    ])
+    if not regular:
+        return "Roboto"
+    bold = find_file([
+        os.path.join(BASE_DIR, "DejaVuSans-Bold.ttf"),
+        os.path.join(FONT_DIR, "DejaVuSans-Bold.ttf"),
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+        "/usr/share/fonts/dejavu/DejaVuSans-Bold.ttf",
+        "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",
+        "C:/Windows/Fonts/segoeuib.ttf",
+    ])
+    # Bold bulunamazsa regular'ı bold olarak kullan — aksi hâlde Segoe UI Bold gibi
+    # burç/astroloji glifi olmayan bir fonta düşülür ve simgeler kaybolur.
+    LabelBase.register(name="UI", fn_regular=regular, fn_bold=bold or regular)
+    return "UI"
+
+
+FONT = setup_fonts()
+
+
+@lru_cache(maxsize=None)
+def rgba(h, a=1.0):
+    c = get_color_from_hex(h)
+    return (c[0], c[1], c[2], a)
+
+
+def fs(size):
+    return sp(size * 1.3)
+
+
+def norm(t):
+    t = t.replace("İ", "i").replace("I", "ı").lower()
+    return t.translate(str.maketrans("çğıöşü", "cgiosu"))
+
 
 def to_jd(dt_naive, tz):
     aware = tz.localize(dt_naive)
@@ -72,28 +172,34 @@ def to_jd(dt_naive, tz):
     return swe.julday(u.year, u.month, u.day,
                       u.hour + u.minute / 60 + u.second / 3600), aware
 
+
 def gmt_text(aware):
     s = aware.strftime("%z")
     return f"GMT{s[:3]}.{s[3:]}"
+
 
 def dms(lon):
     sign, rest = divmod(lon % 360, 30)
     deg = int(rest)
     return int(sign) % 12, deg, int((rest - deg) * 60)
 
+
 def pos_text(lon, retro=False):
     s, d, m = dms(lon)
     return f"{d}°{m:02d}' {ZODIAC_NAMES[s]}" + (" ℞" if retro else "")
 
+
 def sign_line(lon):
     s, d, m = dms(lon)
     return f"{ZODIAC_SIGNS[s]} {ZODIAC_NAMES[s]} {d:02d}° {m:02d}'", ELEMENT_COLORS[s % 4]
+
 
 def dot_date(iso):
     try:
         return datetime.strptime(iso, "%Y-%m-%d").strftime("%d.%m.%Y")
     except ValueError:
         return iso
+
 
 def is_retro(jd, pid, speed):
     if speed:
@@ -104,6 +210,7 @@ def is_retro(jd, pid, speed):
         return ((b - a + 180) % 360 - 180) < 0
     except Exception:
         return False
+
 
 def calc_planets(jd):
     out = []
@@ -125,6 +232,7 @@ def calc_planets(jd):
                         "name": "Güney Düğüm", "retro": False})
     return out
 
+
 def calc_sky(dt, lat, lon, tz):
     jd, aware = to_jd(dt, tz)
     cusps, ascmc = swe.houses(jd, lat, lon, ord("P"))
@@ -132,10 +240,12 @@ def calc_sky(dt, lat, lon, tz):
             "asc": ascmc[0] % 360, "mc": ascmc[1] % 360,
             "gmt": gmt_text(aware), "lat": lat, "lon": lon}
 
+
 def calc_natal(p):
     lat, lon, tz = LOCATIONS[p["country"]][p["city"]]
     dt = datetime.strptime(f"{p['date']} {p['time']}", "%Y-%m-%d %H:%M")
     return calc_sky(dt, lat, lon, pytz.timezone(tz))
+
 
 def house_of(lon, cusps):
     for i in range(12):
@@ -143,6 +253,7 @@ def house_of(lon, cusps):
         if (c1 <= lon < c2) if c1 < c2 else (lon >= c1 or lon < c2):
             return i + 1
     return 1
+
 
 def find_aspects(list_a, list_b, enabled, same=False):
     found = []
@@ -159,6 +270,7 @@ def find_aspects(list_a, list_b, enabled, same=False):
                                   "color": cfg["color"], "width": cfg["width"]})
                     break
     return found
+
 
 def spread(lons, min_gap):
     n = len(lons)
@@ -183,64 +295,501 @@ def spread(lons, min_gap):
         res[i] = pos[k] % 360
     return res
 
-def label(parent, text="", size=10, bold=False, sym=False, bg=C["bg"], fg=C["text"], **kw):
-    font = (FONT_SYM if sym else FONT_UI, size) + (("bold",) if bold else ())
-    return tk.Label(parent, text=text, bg=bg, fg=fg, font=font, **kw)
 
-def flat_button(parent, text, command, bg, fg="white", padx=16, pady=8):
-    b = label(parent, text, 11, True, bg=bg, fg=fg, padx=padx, pady=pady, cursor="hand2")
-    b.bind("<Button-1>", lambda e: command())
-    return b
+class Bg:
+    _bd = None
 
-class RoundButton(tk.Canvas):
-    def __init__(self, master, text, command, size=42, bg=None, fg="white"):
-        super().__init__(master, width=size, height=size, bg=master["bg"],
-                         highlightthickness=0, cursor="hand2")
-        self.create_oval(2, 2, size - 2, size - 2, fill=bg or C["navy"], outline="")
-        self._t = self.create_text(size / 2, size / 2, text=text, fill=fg,
-                                   font=(FONT_SYM, 14))
-        self.bind("<Button-1>", lambda e: command())
+    def init_bg(self, color, radius=0, border=None):
+        with self.canvas.before:
+            self._bg_color = Color(*(rgba(color) if color else (0, 0, 0, 0)))
+            self._bg_rect = RoundedRectangle(pos=self.pos, size=self.size, radius=[dp(radius)])
+        if border:
+            with self.canvas.after:
+                Color(*rgba(border))
+                self._bd = Line(rectangle=(self.x, self.y, self.width, self.height), width=1)
+        self.bind(pos=self._sync_bg, size=self._sync_bg)
+
+    def _sync_bg(self, *_):
+        self._bg_rect.pos = self.pos
+        self._bg_rect.size = self.size
+        if self._bd is not None:
+            self._bd.rectangle = (self.x, self.y, self.width, self.height)
+
+    def set_bg(self, color):
+        self._bg_color.rgba = rgba(color)
+
+
+class Panel(Bg, BoxLayout):
+    def __init__(self, bg=None, radius=0, border=None, **kw):
+        super().__init__(**kw)
+        self.init_bg(bg, radius, border)
+
+
+class VStack(Panel):
+    def __init__(self, **kw):
+        kw.setdefault("orientation", "vertical")
+        kw.setdefault("size_hint_y", None)
+        super().__init__(**kw)
+        self.bind(minimum_height=self.setter("height"))
+
+
+class Txt(Label):
+    def __init__(self, text="", fz=10, bold=False, color=None, halign="left",
+                 fit=False, pad=(0, 0), **kw):
+        super().__init__(text=text, font_name=FONT, font_size=fs(fz), bold=bold,
+                         color=rgba(color or C["text"]), halign=halign, valign="middle", **kw)
+        self.padx, self.pady = dp(pad[0]), dp(pad[1])
+        self.size_hint_y = None
+        if fit:
+            self.size_hint_x = None
+            self.bind(texture_size=self._fit)
+            self._fit()
+        else:
+            self.bind(width=self._wrap, texture_size=self._fit_h)
+            self._wrap()
+            self._fit_h()
+
+    def _wrap(self, *_):
+        self.text_size = (max(1, self.width - 2 * self.padx), None)
+
+    def _fit_h(self, *_):
+        self.height = self.texture_size[1] + 2 * self.pady
+
+    def _fit(self, *_):
+        self.width = self.texture_size[0] + 2 * self.padx
+        self.height = self.texture_size[1] + 2 * self.pady
+
+
+class Cell(Label):
+    def __init__(self, text="", fz=10, bold=False, color=None, halign="left",
+                 pad=0, shorten=True, **kw):
+        super().__init__(text=text, font_name=FONT, font_size=fs(fz), bold=bold,
+                         color=rgba(color or C["text"]), halign=halign, valign="middle",
+                         shorten=shorten, shorten_from="right", **kw)
+        self.pad = dp(pad)
+        self.bind(size=self._ts)
+
+    def _ts(self, *_):
+        self.text_size = (max(1, self.width - 2 * self.pad), self.height)
+
+
+class FlatButton(Bg, ButtonBehavior, Label):
+    def __init__(self, text, command, bg, fg="#FFFFFF", fz=11, height=46, **kw):
+        super().__init__(text=text, font_name=FONT, font_size=fs(fz), bold=True,
+                         color=rgba(fg), size_hint_y=None, height=dp(height), **kw)
+        self.command = command
+        self.init_bg(bg, 6)
+        self.bind(state=self._pressed)
+
+    def _pressed(self, *_):
+        self._bg_color.a = 0.8 if self.state == "down" else 1.0
+
+    def on_release(self):
+        self.command()
+
+
+class GlyphButton(ButtonBehavior, Label):
+    def __init__(self, text, command, fz=11, color="#FFFFFF", **kw):
+        super().__init__(text=text, font_name=FONT, font_size=fs(fz),
+                         color=rgba(color), **kw)
+        self.command = command
+
+    def on_release(self):
+        self.command()
+
+
+class Tap(ButtonBehavior, Panel):
+    def __init__(self, command, **kw):
+        super().__init__(**kw)
+        self.command = command
+
+    def on_release(self):
+        self.command()
+
+
+class RoundBtn(ButtonBehavior, Label):
+    def __init__(self, text, command, size=42, bg=None, fg="#FFFFFF", fz=14, **kw):
+        super().__init__(text=text, font_name=FONT, font_size=fs(fz), color=rgba(fg),
+                         size_hint=(None, None), size=(dp(size), dp(size)), **kw)
+        self.command = command
+        with self.canvas.before:
+            self._col = Color(*rgba(bg or C["navy"]))
+            self._oval = Ellipse(pos=self.pos, size=self.size)
+        self.bind(pos=self._sync, size=self._sync, state=self._pressed)
+
+    def _sync(self, *_):
+        self._oval.pos = (self.x + dp(2), self.y + dp(2))
+        self._oval.size = (self.width - dp(4), self.height - dp(4))
+
+    def _pressed(self, *_):
+        self._col.a = 0.8 if self.state == "down" else 1.0
+
+    def on_release(self):
+        self.command()
 
     def set_text(self, text):
-        self.itemconfigure(self._t, text=text)
+        self.text = text
 
-class ChartCanvas(tk.Canvas):
+
+class Mark(Label):
+    active = BooleanProperty(False)
+
+    def __init__(self, active=False, **kw):
+        super().__init__(font_name=FONT, font_size=fs(12), bold=True, color=rgba("#FFFFFF"),
+                         size_hint=(None, None), size=(dp(26), dp(26)), **kw)
+        with self.canvas.before:
+            self._fill = Color(*rgba(C["bg"]))
+            self._rect = Rectangle(pos=self.pos, size=self.size)
+            Color(*rgba("#7C8596"))
+            self._edge = Line(rectangle=(self.x, self.y, self.width, self.height), width=1.2)
+        self.bind(pos=self._sync, size=self._sync, active=self._show)
+        self.active = active
+        self._show()
+
+    def _sync(self, *_):
+        self._rect.pos = self.pos
+        self._rect.size = self.size
+        self._edge.rectangle = (self.x, self.y, self.width, self.height)
+
+    def _show(self, *_):
+        self.text = "✓" if self.active else ""
+        self._fill.rgba = rgba(C["accent_dark"] if self.active else C["bg"])
+
+
+class ToggleRow(ButtonBehavior, Panel):
+    def __init__(self, text, active, on_change, chip=None, **kw):
+        super().__init__(orientation="horizontal", size_hint_y=None, height=dp(44),
+                         spacing=dp(10), padding=[dp(2), 0], **kw)
+        self.on_change = on_change
+        if chip:
+            self.add_widget(Panel(bg=chip, size_hint=(None, None), size=(dp(14), dp(14)),
+                                  pos_hint={"center_y": 0.5}))
+        self.mark = Mark(active=active, pos_hint={"center_y": 0.5})
+        self.add_widget(self.mark)
+        self.add_widget(Cell(text, 10, shorten=False))
+
+    def on_release(self):
+        self.mark.active = not self.mark.active
+        self.on_change(self.mark.active)
+
+
+class TabButton(ButtonBehavior, Panel):
+    def __init__(self, text, command, **kw):
+        super().__init__(orientation="vertical", **kw)
+        self.command = command
+        self.lbl = Cell(text, 12, True, C["navy_text"], halign="center", shorten=False)
+        self.ul = Panel(bg=C["navy"], size_hint_y=None, height=dp(3))
+        self.add_widget(self.lbl)
+        self.add_widget(self.ul)
+
+    def on_release(self):
+        self.command()
+
+    def set_active(self, on):
+        self.lbl.color = rgba("#FFFFFF" if on else C["navy_text"])
+        self.ul.set_bg(C["accent"] if on else C["navy"])
+
+
+class RingIcon(Widget):
+    def __init__(self, glyph, **kw):
+        super().__init__(size_hint=(None, None), size=(dp(84), dp(84)), **kw)
+        with self.canvas.before:
+            Color(*rgba(C["navy"]))
+            self._outer = Line(circle=(0, 0, 1), width=dp(2))
+            Color(*rgba("#B9C2D6"))
+            self._inner = Line(circle=(0, 0, 1), width=1)
+        self.lbl = Label(text=glyph, font_name=FONT, font_size=sp(36), color=rgba(C["navy"]))
+        self.add_widget(self.lbl)
+        self.bind(pos=self._sync, size=self._sync)
+        self._sync()
+
+    def _sync(self, *_):
+        cx, cy = self.center
+        self._outer.circle = (cx, cy, self.width / 2 - dp(3))
+        self._inner.circle = (cx, cy, self.width / 2 - dp(10))
+        self.lbl.pos = self.pos
+        self.lbl.size = self.size
+
+
+class Avatar(Widget):
+    def __init__(self, initials, **kw):
+        super().__init__(size_hint=(None, None), size=(dp(44), dp(44)), **kw)
+        with self.canvas.before:
+            Color(*rgba(C["navy"]))
+            self._oval = Ellipse(pos=self.pos, size=self.size)
+        self.lbl = Label(text=initials, font_name=FONT, font_size=fs(12), bold=True,
+                         color=rgba("#FFFFFF"))
+        self.add_widget(self.lbl)
+        self.bind(pos=self._sync, size=self._sync)
+        self._sync()
+
+    def _sync(self, *_):
+        self._oval.pos = self.pos
+        self._oval.size = self.size
+        self.lbl.pos = self.pos
+        self.lbl.size = self.size
+
+
+class MenuCard(ButtonBehavior, Panel):
+    def __init__(self, glyph, title, command, **kw):
+        super().__init__(bg=C["panel"], radius=8, orientation="vertical", size_hint_y=None,
+                         height=dp(176), padding=[dp(10), dp(22), dp(10), dp(10)],
+                         spacing=dp(12), **kw)
+        self.command = command
+        holder = AnchorLayout(anchor_x="center", anchor_y="center")
+        holder.add_widget(RingIcon(glyph))
+        self.add_widget(holder)
+        self.add_widget(Cell(title, 13, True, halign="center", size_hint_y=None, height=dp(28)))
+
+    def on_release(self):
+        self.command()
+
+
+class PersonCard(ButtonBehavior, Panel):
+    def __init__(self, person, on_open, on_delete, **kw):
+        super().__init__(bg=C["panel"], radius=8, orientation="horizontal", size_hint_y=None,
+                         height=dp(80), padding=[dp(12), dp(10)], spacing=dp(12), **kw)
+        self.on_open = on_open
+        initials = "".join(w[0] for w in person["name"].split()[:2]).upper() or "?"
+        self.add_widget(Avatar(initials, pos_hint={"center_y": 0.5}))
+        box = Panel(orientation="vertical")
+        box.add_widget(Cell(person["name"], 12, True))
+        box.add_widget(Cell(f"{dot_date(person['date'])}  {person['time']}", 10, color=C["muted"]))
+        box.add_widget(Cell(person["city"], 10, color=C["muted"]))
+        self.add_widget(box)
+        self.add_widget(GlyphButton("✕", on_delete, fz=12, color=C["muted"],
+                                    size_hint_x=None, width=dp(44)))
+
+    def on_release(self):
+        self.on_open()
+
+
+class SpinCell(Panel):
+    def __init__(self, unit, on_shift, **kw):
+        super().__init__(bg="#FFFFFF", border=C["line"], orientation="horizontal",
+                         size_hint_y=None, height=dp(52), **kw)
+        self.unit, self.on_shift = unit, on_shift
+        self.val = Cell("", 15, True, halign="center", shorten=False)
+        self.add_widget(self.val)
+        arrows = Panel(orientation="vertical", size_hint_x=None, width=dp(28))
+        for txt, d in (("▲", 1), ("▼", -1)):
+            arrows.add_widget(GlyphButton(txt, lambda d=d: self.on_shift(self.unit, d),
+                                          fz=8, color=C["muted"]))
+        self.add_widget(arrows)
+
+    def on_touch_down(self, touch):
+        if self.collide_point(*touch.pos) and touch.is_mouse_scrolling:
+            self.on_shift(self.unit, 1 if touch.button == "scrollup" else -1)
+            return True
+        return super().on_touch_down(touch)
+
+
+class Opt(SpinnerOption):
+    def __init__(self, **kw):
+        super().__init__(**kw)
+        self.font_name = FONT
+        self.font_size = fs(10)
+        self.background_normal = ""
+        self.background_down = ""
+        self.background_color = rgba(C["panel"])
+        self.color = rgba(C["text"])
+
+
+def make_input(hint="", text=""):
+    return TextInput(text=text, hint_text=hint, multiline=False, write_tab=False,
+                     font_name=FONT, font_size=fs(11), size_hint_y=None, height=dp(46),
+                     padding=[dp(12), dp(13), dp(12), dp(10)],
+                     background_normal="", background_active="",
+                     background_color=rgba(C["panel"]), foreground_color=rgba(C["text"]),
+                     cursor_color=rgba(C["accent_dark"]), hint_text_color=rgba(C["muted"]))
+
+
+def make_spinner(text, values):
+    return Spinner(text=text, values=values, font_name=FONT, font_size=fs(10),
+                   option_cls=Opt, background_normal="", background_down="",
+                   background_color=rgba(C["panel"]), color=rgba(C["text"]),
+                   size_hint_y=None, height=dp(46))
+
+
+def hline():
+    return Panel(bg=C["line"], size_hint_y=None, height=dp(1))
+
+
+def make_popup(title, content, size_hint=(0.92, 0.9), **kw):
+    pop = Popup(title=title, content=content, size_hint=size_hint, title_font=FONT,
+                title_size=fs(12), title_color=rgba(C["text"]), background="",
+                background_color=rgba(C["bg"]), separator_color=rgba(C["accent"]), **kw)
+    pop.open()
+    return pop
+
+
+class DataTable(BoxLayout):
+    def __init__(self, columns, **kw):
+        super().__init__(orientation="vertical", padding=[dp(8), dp(8)], **kw)
+        self.columns = columns
+        self.visible = None
+        self.head = Panel(bg=C["panel"], size_hint_y=None, height=dp(38), padding=[dp(4), 0])
+        self.add_widget(self.head)
+        self.scroll = ScrollView(do_scroll_x=False, bar_width=dp(4),
+                                 scroll_type=["bars", "content"])
+        self.rows_box = VStack(bg=C["line"], spacing=dp(1))
+        self.scroll.add_widget(self.rows_box)
+        self.add_widget(self.scroll)
+        self.head_cells = {}
+        self.row_widgets = []
+
+    def _spec(self, key):
+        return next(c for c in self.columns if c[0] == key)
+
+    def _rebuild_head(self):
+        self.head.clear_widgets()
+        self.head_cells = {}
+        for key in self.visible:
+            _, weight, halign = self._spec(key)
+            cell = Cell("", 9, True, C["muted"], halign=halign, pad=4, size_hint_x=weight)
+            self.head.add_widget(cell)
+            self.head_cells[key] = cell
+
+    def _add_row(self):
+        row = Panel(bg="#FFFFFF", orientation="horizontal", size_hint_y=None,
+                    height=dp(38), padding=[dp(4), 0])
+        cells = {}
+        for key in self.visible:
+            _, weight, halign = self._spec(key)
+            cell = Cell("", 10, halign=halign, pad=4, size_hint_x=weight)
+            row.add_widget(cell)
+            cells[key] = cell
+        self.rows_box.add_widget(row)
+        self.row_widgets.append((row, cells))
+
+    def update(self, headers, rows, visible, colors=None):
+        if visible != self.visible:
+            self.visible = list(visible)
+            self._rebuild_head()
+            self.rows_box.clear_widgets()
+            self.row_widgets = []
+        for key, cell in self.head_cells.items():
+            cell.text = headers.get(key, "")
+        while len(self.row_widgets) < len(rows):
+            self._add_row()
+        while len(self.row_widgets) > len(rows):
+            row, _ = self.row_widgets.pop()
+            self.rows_box.remove_widget(row)
+        for i, values in enumerate(rows):
+            _, cells = self.row_widgets[i]
+            color = rgba(colors[i] if colors and colors[i] else C["text"])
+            for key, cell in cells.items():
+                cell.text = values.get(key, "")
+                cell.color = color
+
+
+class PickRow(ButtonBehavior, Label):
+    idx = NumericProperty(0)
+    owner = ObjectProperty(None, allownone=True)
+    selected = BooleanProperty(False)
+
+    def __init__(self, **kw):
+        super().__init__(**kw)
+        self.font_name = FONT
+        self.font_size = fs(10)
+        self.halign = "left"
+        self.valign = "middle"
+        self.color = rgba(C["text"])
+        with self.canvas.before:
+            self._col = Color(*rgba(C["bg"]))
+            self._rect = Rectangle(pos=self.pos, size=self.size)
+            Color(*rgba(C["line"]))
+            self._edge = Rectangle(pos=self.pos, size=(self.width, 1))
+        self.bind(pos=self._sync, size=self._sync, selected=self._sync)
+
+    def _sync(self, *_):
+        self.text_size = (max(1, self.width - dp(24)), self.height)
+        self._rect.pos = self.pos
+        self._rect.size = self.size
+        self._edge.pos = self.pos
+        self._edge.size = (self.width, 1)
+        self._col.rgba = rgba(C["selected"] if self.selected else C["bg"])
+
+    def on_release(self):
+        if self.owner is not None:
+            self.owner.choose(self.idx)
+
+
+class LocationPicker(BoxLayout):
+    def __init__(self, current, allow_all, on_pick, **kw):
+        super().__init__(orientation="vertical", spacing=dp(8), padding=dp(10), **kw)
+        self.on_pick = on_pick
+        self.allow_all = allow_all
+        self.current = current
+        self.items = []
+        values = (["Tüm ülkeler"] if allow_all else []) + list(LOCATIONS)
+        start = current[0] if current[0] in values else values[0]
+        self.search = make_input(hint="Şehir ara")
+        self.country = make_spinner(start, values)
+        self.add_widget(self.search)
+        self.add_widget(self.country)
+        self.rv = RecycleView(do_scroll_x=False, bar_width=dp(4),
+                              scroll_type=["bars", "content"])
+        layout = RecycleBoxLayout(default_size=(None, dp(44)), default_size_hint=(1, None),
+                                  size_hint_y=None, orientation="vertical")
+        layout.bind(minimum_height=layout.setter("height"))
+        self.rv.add_widget(layout)
+        self.rv.viewclass = PickRow
+        self.add_widget(self.rv)
+        self.selected_lbl = Txt("", 10, True, C["transit"])
+        self.add_widget(self.selected_lbl)
+        self.search.bind(text=self.fill)
+        self.country.bind(text=self.fill)
+        self.show_current()
+        self.fill()
+
+    def show_current(self):
+        self.selected_lbl.text = f"Seçili: {self.current[1]}, {self.current[0]}"
+
+    def fill(self, *_):
+        q, want = norm(self.search.text.strip()), self.country.text
+        self.items = []
+        data = []
+        for country, cities in LOCATIONS.items():
+            if want not in ("Tüm ülkeler", country):
+                continue
+            for city in sorted(cities, key=norm):
+                if q in norm(city):
+                    self.items.append((country, city))
+                    text = f"{city}  ({country})" if want == "Tüm ülkeler" else city
+                    data.append({"text": text, "idx": len(data), "owner": self,
+                                 "selected": (country, city) == tuple(self.current)})
+        self.rv.data = data
+        if tuple(self.current) in self.items and len(data) > 1:
+            i = self.items.index(tuple(self.current))
+            self.rv.scroll_y = max(0.0, min(1.0, 1 - i / (len(data) - 1)))
+        else:
+            self.rv.scroll_y = 1.0
+
+    def choose(self, idx):
+        if 0 <= idx < len(self.items):
+            self.current = self.items[idx]
+            self.show_current()
+            self.on_pick(*self.current)
+
+
+class ChartCanvas(StencilView):
     TICK = 7
+    tex_cache = {}
+    ext_cache = {}
+    labels = {}
 
-    def __init__(self, master, mini=False, bg=None):
-        super().__init__(master, bg=bg or C["bg"], highlightthickness=0)
-        self.mini, self.data, self._job, self._fonts = mini, None, None, {}
-        self.geo = (0, 0, 0)
+    def __init__(self, mini=False, bg=None, **kw):
+        super().__init__(**kw)
+        self.mini = mini
+        self.bg = bg or C["bg"]
+        self.data = None
         self.zoom_factor = 1.0
-        self.pan_x = 0
-        self.pan_y = 0
-        self._drag_start = None
-        self.bind("<Configure>", self._on_resize)
-        if not self.mini:
-            self.configure(cursor="fleur")
-            self.bind("<ButtonPress-1>", self._start_pan)
-            self.bind("<B1-Motion>", self._do_pan)
-            self.bind("<ButtonRelease-1>", self._end_pan)
-
-    def _start_pan(self, event):
-        self._drag_start = (event.x, event.y)
-
-    def _do_pan(self, event):
-        if self._drag_start:
-            dx = event.x - self._drag_start[0]
-            dy = event.y - self._drag_start[1]
-            self.pan_x += dx
-            self.pan_y += dy
-            self._drag_start = (event.x, event.y)
-            self.redraw()
-
-    def _end_pan(self, event):
-        self._drag_start = None
-
-    def _on_resize(self, _e):
-        if self._job:
-            self.after_cancel(self._job)
-        self._job = self.after(30, self.redraw)
+        self.pan = [0.0, 0.0]
+        self.geo = (0.0, 0.0, 0.0)
+        self.shift = None
+        self.trigger = Clock.create_trigger(self.redraw, 0)
+        self.bind(pos=self.trigger, size=self.trigger)
 
     def set_data(self, data):
         self.data = data
@@ -256,200 +805,290 @@ class ChartCanvas(tk.Canvas):
             self.zoom_factor -= 0.1
             self.redraw()
 
-    def font(self, fam, size, bold=False):
-        key = (fam, size, bold)
-        if key not in self._fonts:
-            self._fonts[key] = tkfont.Font(family=fam, size=size,
-                                           weight="bold" if bold else "normal")
-        return self._fonts[key]
+    def on_touch_down(self, touch):
+        if self.mini or not self.collide_point(*touch.pos):
+            return False
+        if touch.is_mouse_scrolling:
+            if touch.button == "scrollup":
+                self.zoom_in()
+            else:
+                self.zoom_out()
+            return True
+        touch.grab(self)
+        return True
+
+    def on_touch_move(self, touch):
+        if touch.grab_current is self:
+            self.pan[0] += touch.dx
+            self.pan[1] += touch.dy
+            if self.shift is not None:
+                self.shift.x, self.shift.y = self.pan
+            return True
+        return False
+
+    def on_touch_up(self, touch):
+        if touch.grab_current is self:
+            touch.ungrab(self)
+            return True
+        return False
+
+    @staticmethod
+    def px(size):
+        return max(5, int(round(size * 1.3 * dp(1))))
+
+    def label_for(self, px, bold):
+        key = (px, bold)
+        lab = ChartCanvas.labels.get(key)
+        if lab is None:
+            lab = CoreLabel(font_name=FONT, font_size=px, bold=bold)
+            ChartCanvas.labels[key] = lab
+        return lab
+
+    def texture(self, s, px, bold):
+        key = (s, px, bold)
+        tex = ChartCanvas.tex_cache.get(key)
+        if tex is None:
+            if len(ChartCanvas.tex_cache) > 900:
+                ChartCanvas.tex_cache.clear()
+            lab = CoreLabel(text=s, font_name=FONT, font_size=px, bold=bold)
+            lab.refresh()
+            tex = lab.texture
+            ChartCanvas.tex_cache[key] = tex
+        return tex
+
+    def measure(self, s, px, bold):
+        key = (s, px, bold)
+        w = ChartCanvas.ext_cache.get(key)
+        if w is None:
+            try:
+                w = self.label_for(px, bold).get_extents(s)[0]
+            except Exception:
+                w = 0
+            if not w:
+                w = self.texture(s, px, bold).width
+            ChartCanvas.ext_cache[key] = w
+        return w
 
     def ang(self, lon):
         return math.radians(180 + lon - self.geo[2])
 
     def pt(self, lon, r):
         a = self.ang(lon)
-        return self.geo[0] + r * math.cos(a), self.geo[1] - r * math.sin(a)
+        return self.geo[0] + r * math.cos(a), self.geo[1] + r * math.sin(a)
 
-    def circle(self, r, **kw):
+    def ring(self, r, fill, outline, width=1):
         cx, cy, _ = self.geo
-        self.create_oval(cx - r, cy - r, cx + r, cy + r, **kw)
+        Color(*rgba(fill))
+        Ellipse(pos=(cx - r, cy - r), size=(2 * r, 2 * r))
+        Color(*rgba(outline))
+        Line(circle=(cx, cy, r), width=width * dp(1))
 
     def dot(self, lon, r, size, color):
         x, y = self.pt(lon, r)
-        self.create_oval(x - size, y - size, x + size, y + size, fill=color, outline="")
+        s = size * dp(1)
+        Color(*rgba(color))
+        Ellipse(pos=(x - s, y - s), size=(2 * s, 2 * s))
 
-    def line(self, lon1, r1, lon2, r2, **kw):
+    def line(self, lon1, r1, lon2, r2, color, width=1, dashed=False):
         (x1, y1), (x2, y2) = self.pt(lon1, r1), self.pt(lon2, r2)
-        self.create_line(x1, y1, x2, y2, **kw)
+        Color(*rgba(color))
+        if dashed:
+            Line(points=[x1, y1, x2, y2], width=width * dp(1),
+                 dash_length=3 * dp(1), dash_offset=3 * dp(1))
+        else:
+            Line(points=[x1, y1, x2, y2], width=width * dp(1))
 
-    def redraw(self):
-        self._job = None
-        self.delete("all")
-        d, mini = self.data, self.mini
-        w, h = self.winfo_width(), self.winfo_height()
-        if not d or w < 120 or h < 120:
+    def arrow(self, lon, r1, r2, color, width):
+        u = dp(1)
+        (x1, y1), (x2, y2) = self.pt(lon, r1), self.pt(lon, r2)
+        Color(*rgba(color))
+        Line(points=[x1, y1, x2, y2], width=width * u)
+        a = math.atan2(y2 - y1, x2 - x1)
+        bx, by = x2 - 11 * u * math.cos(a), y2 - 11 * u * math.sin(a)
+        hx, hy = -math.sin(a) * 5 * u, math.cos(a) * 5 * u
+        Triangle(points=[x2, y2, bx + hx, by + hy, bx - hx, by - hy])
+
+    def text(self, s, x, y, color, px, bold=False, angle=0, anchor="c"):
+        tex = self.texture(s, px, bold)
+        tw, th = tex.size
+        if anchor == "w":
+            x += tw / 2
+        Color(*rgba(color))
+        if angle:
+            PushMatrix()
+            Rotate(angle=angle, origin=(x, y))
+            Rectangle(texture=tex, pos=(x - tw / 2, y - th / 2), size=(tw, th))
+            PopMatrix()
+        else:
+            Rectangle(texture=tex, pos=(round(x - tw / 2), round(y - th / 2)), size=(tw, th))
+
+    def redraw(self, *_):
+        canvas = self.canvas
+        canvas.clear()
+        self.shift = None
+        d, mini, u = self.data, self.mini, dp(1)
+        w, h = self.size
+        with canvas:
+            Color(*rgba(self.bg))
+            Rectangle(pos=self.pos, size=self.size)
+        if not d or w < 100 * u or h < 100 * u:
             return
-
-        R = (min(w, h) / 2 - (12 if mini else 24)) * self.zoom_factor
-        self.geo = (w / 2 + self.pan_x, h / 2 + self.pan_y, d["asc"])
+        R = (min(w, h) / 2 - (12 if mini else 24) * u) * self.zoom_factor
+        self.geo = (self.x + w / 2, self.y + h / 2, d["asc"])
         transit = d["transit"]
-
         zone = R * (0.12 if mini else 0.13)
         rz = R - zone
-        rt, rn, ra = (0.63 * R, 0.42 * R, 0.33 * R) if transit else (rz, 0.58 * R, 0.48 * R)
+        if transit:
+            rt, rn, ra = 0.63 * R, 0.42 * R, 0.33 * R
+        else:
+            rt, rn, ra = rz, 0.58 * R, 0.48 * R
+        with canvas:
+            PushMatrix()
+            self.shift = Translate(0 if mini else self.pan[0], 0 if mini else self.pan[1])
+            self.draw_body(d, mini, u, R, zone, rz, rt, rn, ra, transit)
+            PopMatrix()
+            if not mini:
+                self.draw_legend(d, transit)
 
-        self.circle(R, fill=C["ring_zodiac"], outline=C["text"], width=2)
+    def draw_body(self, d, mini, u, R, zone, rz, rt, rn, ra, transit):
+        self.ring(R, C["ring_zodiac"], C["text"], 2)
         for r, fill, outline, on in ((rz, C["ring_natal"], "#7C8596", True),
                                      (rt, C["ring_transit"], "#9AA3B2", transit),
                                      (rn, C["ring_house"], "#9AA3B2", True),
                                      (ra, "#FFFFFF", "#7C8596", True)):
             if on:
-                self.circle(r, fill=fill, outline=outline)
+                self.ring(r, fill, outline)
 
-        tick = self.TICK - (3 if mini else 0)
+        tick = self.TICK * u - (3 * u if mini else 0)
         gap = zone - tick
-        glyph = self.font(FONT_SYM, -max(7, int(gap * 0.65)), True)
+        gpx = int(max(7 * u, gap * 0.65))
         for i in range(12):
-            self.line(i * 30, rz, i * 30, R, fill="#7C8596")
+            self.line(i * 30, rz, i * 30, R, "#7C8596")
             x, y = self.pt(i * 30 + 15, rz + tick + gap / 2)
-            self.create_text(x, y, text=ZODIAC_SIGNS[i], fill=ELEMENT_COLORS[i % 4], font=glyph)
+            self.text(ZODIAC_SIGNS[i], x, y, ELEMENT_COLORS[i % 4], gpx, True)
         for deg in range(360):
             if deg % 30 == 0 or (mini and deg % 5):
                 continue
-            ln = tick if deg % 10 == 0 else (tick * 5 // 7 if deg % 5 == 0 else tick * 3 // 7)
-            self.line(deg, rz, deg, rz + ln, fill="#6B7280" if deg % 5 == 0 else "#A3ABB9")
+            ln = tick if deg % 10 == 0 else (tick * 5 / 7 if deg % 5 == 0 else tick * 3 / 7)
+            self.line(deg, rz, deg, rz + ln, "#6B7280" if deg % 5 == 0 else "#A3ABB9")
 
         cusps = d["cusps"]
         for i in range(12):
-            self.line(cusps[i], ra, cusps[i], rz, fill=C["house_line"])
+            self.line(cusps[i], ra, cusps[i], rz, C["house_line"])
             if not mini:
                 mid = cusps[i] + ((cusps[(i + 1) % 12] - cusps[i]) % 360) / 2
                 x, y = self.pt(mid, (rn + ra) / 2)
-                self.create_text(x, y, text=str(i + 1), fill=C["muted"],
-                                 font=self.font(FONT_UI, 8, True))
+                self.text(str(i + 1), x, y, C["muted"], self.px(8), True)
 
-        for asps, style in ((d.get("extra_aspects", []), {"fill": "#C3C9D4", "dash": (3, 3)}),
-                            (d["aspects"], None)):
-            for a in asps:
-                kw = style or {"fill": a["color"], "width": a["width"]}
-                self.line(a["a"]["lon"], ra, a["b"]["lon"], ra, **kw)
+        for a in d.get("extra_aspects", []):
+            self.line(a["a"]["lon"], ra, a["b"]["lon"], ra, "#C3C9D4", 1, True)
+        for a in d["aspects"]:
+            # TÜM AÇI ÇİZGİLERİ AYNI KALINLIKTA (1)
+            self.line(a["a"]["lon"], ra, a["b"]["lon"], ra, a["color"], 1)
 
-        self._planets(d["natal"], rt if transit else rn, rz, C["natal"], ra)
+        self.planets(d["natal"], rt if transit else rn, rz, C["natal"], ra)
         if transit:
-            self._planets(transit, rn, rt, C["transit"], ra)
+            self.planets(transit, rn, rt, C["transit"], ra)
 
         for lon, name in ((d["asc"], "AC"), (d["mc"], "MC")):
-            self.line(lon, ra, lon, rz, fill=C["axis"], width=2,
-                      arrow=tk.LAST, arrowshape=(10, 12, 4))
+            self.arrow(lon, ra, rz, C["axis"], 2)
             if not mini:
-                x, y = self.pt(lon, R + 13)
-                self.create_text(x, y, text=name, fill=C["axis"],
-                                 font=self.font(FONT_UI, 9, True))
-        if mini:
-            return
+                x, y = self.pt(lon, R + 13 * u)
+                self.text(name, x, y, C["axis"], self.px(9), True)
 
-        legends = [(d.get("legend", "Natal"), C["natal"])] + ([("Transit", C["transit"])] if transit else [])
+    def draw_legend(self, d, transit):
+        u = dp(1)
+        legends = [(d.get("legend", "Natal"), C["natal"])]
+        if transit:
+            legends.append(("Transit", C["transit"]))
         for i, (text, col) in enumerate(legends):
             if text:
-                y = 14 + i * 18
-                self.create_oval(10, y - 4, 18, y + 4, fill=col, outline="")
-                self.create_text(24, y, text=text, anchor="w", fill=col,
-                                 font=self.font(FONT_UI, 9, True))
+                y = self.top - (14 + i * 18) * u
+                Color(*rgba(col))
+                Ellipse(pos=(self.x + 10 * u, y - 4 * u), size=(8 * u, 8 * u))
+                self.text(text, self.x + 24 * u, y, col, self.px(9), True, anchor="w")
 
-    def _parts(self, p, size, with_min, color):
+    def parts(self, p, size, with_min, color):
         s, deg, mi = dms(p["lon"])
-        parts = [(p["sym"], (FONT_SYM, size + 3, True), color)]
+        out = [(p["sym"], self.px(size + 3), True, color)]
         if p["retro"]:
-            parts.append(("℞", (FONT_UI, max(6, size - 1), True), C["danger"]))
-        parts += [(f"{deg}°", (FONT_UI, size, True), color),
-                  (ZODIAC_SIGNS[s], (FONT_SYM, size + 1, False), ELEMENT_COLORS[s % 4])]
+            out.append(("℞", self.px(max(6, size - 1)), True, C["danger"]))
+        out.append((f"{deg}°", self.px(size), True, color))
+        out.append((ZODIAC_SIGNS[s], self.px(size + 1), False, ELEMENT_COLORS[s % 4]))
         if with_min:
-            parts.append((f"{mi:02d}'", (FONT_UI, max(6, size - 1), False), C["muted"]))
-        return parts
+            out.append((f"{mi:02d}'", self.px(max(6, size - 1)), False, C["muted"]))
+        return out
 
-    def _total(self, parts, gap=3):
-        return sum(self.font(*spec).measure(t) for t, spec, _ in parts) + gap * (len(parts) - 1)
+    def total(self, parts, gap=3):
+        return (sum(self.measure(t, px, b) for t, px, b, _ in parts)
+                + gap * dp(1) * (len(parts) - 1))
 
-    def _planets(self, planets, r_in, r_out, color, ra):
-        if not planets:
+    def planets(self, items, r_in, r_out, color, ra):
+        if not items:
             return
+        u = dp(1)
         r_mid = (r_in + r_out) / 2
         if self.mini:
-            for p, lon in zip(planets, spread([p["lon"] for p in planets], 9)):
+            for p, lon in zip(items, spread([p["lon"] for p in items], 9)):
                 self.dot(p["lon"], ra, 2, color)
                 x, y = self.pt(lon, r_mid)
-                self.create_text(x, y, text=p["sym"], fill=color,
-                                 font=self.font(FONT_SYM, 8, True))
+                self.text(p["sym"], x, y, color, self.px(8), True)
             return
 
         thick = r_out - r_in
-        room = thick - 10
+        room = thick - 10 * u
 
         def fits(size, with_min):
-            return max(self._total(self._parts(p, size, with_min, color)) for p in planets) <= room
+            return max(self.total(self.parts(p, size, with_min, color)) for p in items) <= room
 
         size, with_min = next(((s, m) for m, sizes in ((True, (9, 8, 7)), (False, (9, 8, 7, 6)))
                                for s in sizes if fits(s, m)), (6, False))
-        min_gap = math.degrees((size + 3) * 1.45 / r_mid)
+        min_gap = math.degrees((size + 3) * 1.45 * u / r_mid)
 
-        for p, lon in zip(planets, spread([p["lon"] for p in planets], min_gap)):
+        for p, lon in zip(items, spread([p["lon"] for p in items], min_gap)):
             self.dot(p["lon"], r_out, 2, color)
             self.dot(p["lon"], ra, 2.5, color)
             a = self.ang(lon)
             rot = math.degrees(a) + (0 if math.cos(a) >= 0 else 180)
-            parts = self._parts(p, size, with_min, color)
-            cur = r_out - (thick - self._total(parts)) / 2
-            for text, spec, col in parts:
-                fnt = self.font(*spec)
-                wd = fnt.measure(text)
+            parts = self.parts(p, size, with_min, color)
+            cur = r_out - (thick - self.total(parts)) / 2
+            for text, px, bold, col in parts:
+                wd = self.measure(text, px, bold)
                 x, y = self.pt(lon, cur - wd / 2)
-                self.create_text(x, y, text=text, fill=col, font=fnt, angle=rot)
-                cur -= wd + 3
+                self.text(text, x, y, col, px, bold, rot)
+                cur -= wd + 3 * u
 
 
-class App(tk.Tk):
-    def __init__(self):
-        super().__init__()
-        global FONT_UI, FONT_SYM
-        fams = set(tkfont.families())
-        pick = lambda names, default: next((f for f in names if f in fams), default)
-        FONT_UI = pick(("Segoe UI", "SF Pro Text", "Helvetica Neue", "Noto Sans",
-                        "DejaVu Sans", "Arial"), "TkDefaultFont")
-        FONT_SYM = pick(("Segoe UI Symbol", "Noto Sans Symbols", "Symbola",
-                         "DejaVu Sans", "Arial Unicode MS"), FONT_UI)
-
-        self.title("Dijital İkiz")
-        self.geometry(f"480x{min(940, self.winfo_screenheight() - 90)}+40+20")
-        self.minsize(400, 640)
-        self.configure(bg=C["bg"])
-        self._style()
-
+class DijitalIkiz(Bg, BoxLayout):
+    def __init__(self, data_dir, **kw):
+        super().__init__(orientation="vertical", **kw)
+        self.init_bg(C["bg"])
+        self.data_dir = data_dir
+        try:
+            os.makedirs(data_dir, exist_ok=True)
+        except Exception:
+            pass
+        self.people_file = os.path.join(data_dir, "kisiler.json")
         self.tloc = DEFAULT_TRANSIT_LOC
+        if self.tloc[0] not in LOCATIONS or self.tloc[1] not in LOCATIONS[self.tloc[0]]:
+            country = next(iter(LOCATIONS))
+            self.tloc = (country, next(iter(LOCATIONS[country])))
         self.kind, self.mode = "person", "Transit"
         self.people = self.load_people()
-        self.comments = self.load_comments()
-        self.page = self.person = self.natal = self._job = None
+        self.comments = COMMENTS
+        self.page = self.person = self.natal = self.state = None
+        self.chart = None
+        self.back_action = None
+        self.job = None
         self.transit_dt = self.now_local()
         self.step_idx = 1
         self.playing = False
         self.aspect_on = {k: True for k in ASPECTS}
-        self.natal_in_transit = tk.BooleanVar(value=False)
+        self.natal_in_transit = False
+        self.current_tab = "chart"
+        self.dirty = set()
+        self.comment_sig = None
         self.show_main_menu()
-
-    def _style(self):
-        s = ttk.Style(self)
-        try:
-            s.theme_use("clam")
-        except tk.TclError:
-            pass
-        s.configure("Treeview", background="white", fieldbackground="white",
-                    foreground=C["text"], rowheight=30, borderwidth=0, font=(FONT_UI, 10))
-        s.configure("Treeview.Heading", background=C["panel"], foreground=C["muted"],
-                    font=(FONT_UI, 9, "bold"), relief="flat", padding=(6, 7))
-        s.map("Treeview", background=[("selected", "#E8F1FD")],
-              foreground=[("selected", C["text"])])
-        s.configure("TCheckbutton", background=C["bg"], font=(FONT_UI, 10))
-        s.configure("TCombobox", padding=6)
 
     def tloc_info(self):
         country, city = self.tloc
@@ -472,67 +1111,87 @@ class App(tk.Tk):
                 "extra_aspects": list(extra), "legend": legend}
 
     def load_people(self):
-        try:
-            with open(PEOPLE_FILE, "r", encoding="utf-8") as f:
-                data = json.load(f)
-            if isinstance(data, list):
-                return data
-        except Exception:
-            pass
-        return []
+        if os.path.exists(self.people_file):
+            return load_json(self.people_file, list)
+        seed = load_json(PEOPLE_SEED, list)
+        if seed:
+            try:
+                shutil.copyfile(PEOPLE_SEED, self.people_file)
+            except Exception:
+                pass
+        return seed
 
     def save_people(self):
         try:
-            with open(PEOPLE_FILE, "w", encoding="utf-8") as f:
+            with open(self.people_file, "w", encoding="utf-8") as f:
                 json.dump(self.people, f, ensure_ascii=False, indent=2)
         except Exception:
             pass
 
-    def load_comments(self):
-        try:
-            with open(COMMENTS_FILE, "r", encoding="utf-8") as f:
-                data = json.load(f)
-            if isinstance(data, dict):
-                return data
-        except Exception:
-            pass
-        return {}
+    def alert(self, title, message):
+        box = BoxLayout(orientation="vertical", spacing=dp(12), padding=dp(12))
+        box.add_widget(Txt(message, 10))
+        pop = make_popup(title, box, size_hint=(0.88, None), height=dp(240))
+        box.add_widget(Widget())
+        box.add_widget(FlatButton("Tamam", pop.dismiss, C["accent_dark"]))
+
+    def confirm(self, title, message, on_yes):
+        box = BoxLayout(orientation="vertical", spacing=dp(12), padding=dp(12))
+        box.add_widget(Txt(message, 11))
+        box.add_widget(Widget())
+        row = BoxLayout(orientation="horizontal", spacing=dp(10), size_hint_y=None, height=dp(46))
+        pop = make_popup(title, box, size_hint=(0.88, None), height=dp(220))
+
+        def yes():
+            pop.dismiss()
+            on_yes()
+
+        row.add_widget(FlatButton("Vazgeç", pop.dismiss, C["muted"]))
+        row.add_widget(FlatButton("Sil", yes, C["danger"]))
+        box.add_widget(row)
 
     def _new_page(self):
         self.stop_play()
-        self.unbind_all("<MouseWheel>")
-        if self.page is not None:
-            self.page.destroy()
+        self.clear_widgets()
         self.chart = None
-        self.page = tk.Frame(self, bg=C["bg"])
-        self.page.pack(fill="both", expand=True)
+        self.state = None
+        self.back_action = None
+        self.page = BoxLayout(orientation="vertical")
+        self.add_widget(self.page)
         return self.page
 
     def _header(self, page, title, back):
-        head = tk.Frame(page, bg=C["navy_dark"])
-        head.pack(fill="x")
-        b = label(head, "←", 20, bg=C["navy_dark"], fg="white", cursor="hand2", padx=16, pady=8)
-        b.pack(side="left")
-        b.bind("<Button-1>", lambda e: back())
-        title_lbl = label(head, title, 16, True, bg=C["navy_dark"], fg="white", padx=10, pady=8)
-        title_lbl.pack(side="left")
-        return title_lbl
+        head = Panel(bg=C["navy_dark"], size_hint_y=None, height=dp(54))
+        head.add_widget(GlyphButton("←", back, fz=20, size_hint_x=None, width=dp(56)))
+        lbl = Cell(title, 16, True, "#FFFFFF")
+        head.add_widget(lbl)
+        page.add_widget(head)
+        self.back_action = back
+        return lbl
 
-    @staticmethod
-    def _norm(t):
-        t = t.replace("İ", "i").replace("I", "ı").lower()
-        return t.translate(str.maketrans("çğıöşü", "cgiosu"))
+    def exit_app(self):
+        """Uygulamayı güvenle kapat. Dokunma dağıtımı bittikten sonra (bir sonraki
+        karede) durdurulur; böylece Kivy ana döngüsü temiz çıkar."""
+        self.stop_play()
+        def _stop(dt):
+            try:
+                app = App.get_running_app()
+                if app is not None:
+                    app.stop()
+            except Exception:
+                pass
+            try:
+                Window.close()
+            except Exception:
+                pass
+        Clock.schedule_once(_stop, 0)
 
     def show_main_menu(self):
         page = self._new_page()
-        head = tk.Frame(page, bg=C["navy"])
-        head.pack(fill="x")
-        label(head, "Dijital İkiz", 20, True, bg=C["navy_dark"], fg="white",
-              anchor="w", padx=20, pady=14).pack(fill="x")
-        body = tk.Frame(head, bg=C["navy"])
-        body.pack(fill="x", padx=20, pady=(10, 20))
-        left = tk.Frame(body, bg=C["navy"])
-        left.pack(side="left", fill="both", expand=True)
+        head = VStack(bg=C["navy"])
+        title_bar = Panel(bg=C["navy_dark"], size_hint_y=None, height=dp(60), padding=[dp(20), 0])
+        title_bar.add_widget(Cell("Dijital İkiz", 20, True, "#FFFFFF"))
+        head.add_widget(title_bar)
 
         now = self.now_local()
         try:
@@ -541,55 +1200,42 @@ class App(tk.Tk):
         except Exception:
             sky = None
 
-        nav = dict(bg=C["navy"], fg=C["navy_text"], anchor="w")
-        label(left, self.tloc_info()[3], 12, **nav).pack(fill="x", pady=(14, 0))
-        label(left, now.strftime("%d.%m.%Y %H:%M"), 12, **nav).pack(fill="x", pady=(2, 10))
-        label(left, "Geosentrik - Tropikal\nPlasidus", 10, justify="left", **nav).pack(fill="x", pady=(0, 14))
+        body = Tap(self.open_transit_direct, bg=C["navy"], orientation="horizontal",
+                   size_hint_y=None, height=dp(210), padding=[dp(20), dp(8), dp(14), dp(14)],
+                   spacing=dp(8))
+        left = Panel(orientation="vertical")
+        nav = dict(color=C["navy_text"])
+        left.add_widget(Cell(self.tloc_info()[3], 12, **nav, size_hint_y=None, height=dp(26)))
+        left.add_widget(Cell(now.strftime("%d.%m.%Y %H:%M"), 12, **nav,
+                             size_hint_y=None, height=dp(26)))
+        left.add_widget(Txt("Geosentrik - Tropikal\nPlasidus", 10, **nav))
         if sky:
             for name, lon in (("Güneş", sky["natal"][0]["lon"]), ("Ay", sky["natal"][1]["lon"]),
                               ("Yükselen", sky["asc"])):
-                row = tk.Frame(left, bg=C["navy"])
-                row.pack(fill="x", pady=2)
-                label(row, f"{name}:", 11, bg=C["navy"], fg="white").pack(side="left")
-                label(row, sign_line(lon)[0], 11, sym=True, bg=C["navy"],
-                      fg="white").pack(side="left", padx=(6, 0))
-            mini = ChartCanvas(body, mini=True, bg=C["navy"])
-            mini.configure(width=200, height=200)
-            mini.pack(side="right")
+                left.add_widget(Cell(f"{name}:  {sign_line(lon)[0]}", 11, color="#FFFFFF",
+                                     shorten=False, size_hint_y=None, height=dp(26)))
+        left.add_widget(Widget())
+        body.add_widget(left)
+        if sky:
+            mini = ChartCanvas(mini=True, bg=C["navy"], size_hint=(None, None),
+                               size=(dp(170), dp(170)), pos_hint={"center_y": 0.5})
+            body.add_widget(mini)
             mini.set_data(sky)
+        head.add_widget(body)
+        page.add_widget(head)
 
-        def bind_sky(w):
-            w.bind("<Button-1>", lambda e: self.open_transit_direct())
-            w.configure(cursor="hand2")
-            for ch in w.winfo_children():
-                bind_sky(ch)
-        bind_sky(body)
+        grid = Panel(orientation="horizontal", size_hint_y=None, height=dp(190),
+                     padding=[dp(12), dp(16), dp(12), 0], spacing=dp(10))
+        for glyph, title, mode in (("☉", "Natal Harita", "Natal"),
+                                   ("♁", "Transit Harita", "Transit")):
+            grid.add_widget(MenuCard(glyph, title, lambda m=mode: self.open_people(m)))
+        page.add_widget(grid)
+        page.add_widget(Widget())
 
-        grid = tk.Frame(page, bg=C["bg"])
-        grid.pack(fill="x", padx=16, pady=(16, 0))
-        for col, (glyph, title, mode) in enumerate((("☉", "Natal Harita", "Natal"),
-                                                    ("♁", "Transit Harita", "Transit"))):
-            grid.columnconfigure(col, weight=1, uniform="menu")
-            self._menu_card(grid, col, glyph, title, lambda m=mode: self.open_people(m))
-
-        foot = tk.Frame(page, bg=C["bg"])
-        foot.pack(side="bottom", fill="x", padx=16, pady=14)
-        flat_button(foot, "Çıkış", self.destroy, C["danger"], pady=12).pack(fill="x")
-
-    def _menu_card(self, parent, col, glyph, title, command):
-        card = tk.Frame(parent, bg=C["panel"], cursor="hand2")
-        card.grid(row=0, column=col, sticky="nsew", padx=6, pady=6)
-        inner = tk.Frame(card, bg=C["panel"])
-        inner.pack(padx=10, pady=26)
-        cv = tk.Canvas(inner, width=84, height=84, bg=C["panel"], highlightthickness=0)
-        cv.create_oval(3, 3, 81, 81, outline=C["navy"], width=2)
-        cv.create_oval(10, 10, 74, 74, outline="#B9C2D6", width=1)
-        cv.create_text(42, 42, text=glyph, fill=C["navy"], font=(FONT_SYM, 28))
-        cv.pack()
-        lbl = label(inner, title, 13, True, bg=C["panel"])
-        lbl.pack(pady=(12, 0))
-        for w in (card, inner, cv, lbl):
-            w.bind("<Button-1>", lambda e: command())
+        foot = Panel(orientation="vertical", size_hint_y=None, height=dp(78),
+                     padding=[dp(16), dp(14)])
+        foot.add_widget(FlatButton("Çıkış", self.exit_app, C["danger"]))
+        page.add_widget(foot)
 
     def open_transit_direct(self):
         self.kind, self.mode = "now", "Transit"
@@ -604,118 +1250,97 @@ class App(tk.Tk):
     def show_people(self):
         page = self._new_page()
         self._header(page, f"{self.mode} Harita", self.show_main_menu)
-        label(page, "Haritasını açmak için bir kişi seç", 10, fg=C["muted"],
-              anchor="w").pack(fill="x", padx=18, pady=(12, 0))
+        page.add_widget(Txt("Haritasını açmak için bir kişi seç", 10, color=C["muted"],
+                            pad=(18, 12)))
 
-        foot = tk.Frame(page, bg=C["bg"])
-        foot.pack(side="bottom", fill="x", padx=16, pady=14)
-        flat_button(foot, "Kişi ekle", self.add_person_dialog, C["accent_dark"],
-                    pady=12).pack(fill="x")
-
-        wrap = tk.Frame(page, bg=C["bg"])
-        wrap.pack(fill="both", expand=True)
-        cv = tk.Canvas(wrap, bg=C["bg"], highlightthickness=0)
-        sb = ttk.Scrollbar(wrap, orient="vertical", command=cv.yview)
-        inner = tk.Frame(cv, bg=C["bg"])
-        win = cv.create_window((0, 0), window=inner, anchor="nw")
-        inner.bind("<Configure>", lambda e: cv.configure(scrollregion=cv.bbox("all")))
-        cv.bind("<Configure>", lambda e: cv.itemconfigure(win, width=e.width))
-        cv.configure(yscrollcommand=sb.set)
-        cv.pack(side="left", fill="both", expand=True)
-        sb.pack(side="right", fill="y")
-        self.bind_all("<MouseWheel>", lambda e: cv.yview_scroll(-1 if e.delta > 0 else 1, "units"))
-
+        scroll = ScrollView(do_scroll_x=False, bar_width=dp(4))
+        inner = VStack(padding=[dp(16), dp(4), dp(16), dp(12)], spacing=dp(10))
+        scroll.add_widget(inner)
+        page.add_widget(scroll)
         for idx, p in enumerate(self.people):
-            self._person_card(inner, idx, p)
+            inner.add_widget(PersonCard(p, lambda i=idx: self.open_chart(i),
+                                        lambda i=idx: self.delete_person(i)))
 
-    def _person_card(self, parent, idx, p):
-        bg = C["panel"]
-        card = tk.Frame(parent, bg=bg, cursor="hand2")
-        card.pack(fill="x", padx=16, pady=(10, 0))
-
-        initials = "".join(w[0] for w in p["name"].split()[:2]).upper() or "?"
-        av = tk.Canvas(card, width=44, height=44, bg=bg, highlightthickness=0)
-        av.create_oval(2, 2, 42, 42, fill=C["navy"], outline="")
-        av.create_text(22, 22, text=initials, fill="white", font=(FONT_UI, 12, "bold"))
-        av.pack(side="left", padx=12, pady=12)
-
-        box = tk.Frame(card, bg=bg)
-        box.pack(side="left", fill="x", expand=True)
-        label(box, p["name"], 12, True, bg=bg, anchor="w").pack(fill="x")
-        for txt in (f"{dot_date(p['date'])}  {p['time']}", p["city"]):
-            label(box, txt, 10, bg=bg, fg=C["muted"], anchor="w").pack(fill="x")
-
-        x = label(card, "✕", 11, sym=True, bg=bg, fg=C["muted"], cursor="hand2", padx=14)
-        x.pack(side="right")
-        x.bind("<Button-1>", lambda e: self.delete_person(idx))
-        for w in (card, av, box, *box.winfo_children()):
-            w.bind("<Button-1>", lambda e: self.open_chart(idx))
+        foot = Panel(orientation="vertical", size_hint_y=None, height=dp(78),
+                     padding=[dp(16), dp(14)])
+        foot.add_widget(FlatButton("Kişi ekle", self.add_person_dialog, C["accent_dark"]))
+        page.add_widget(foot)
 
     def add_person_dialog(self):
-        dlg = tk.Toplevel(self)
-        dlg.title("Yeni kişi")
-        dlg.configure(bg=C["bg"], padx=22, pady=20)
-        dlg.transient(self)
-        dlg.resizable(False, False)
-        dlg.grab_set()
+        form = VStack(padding=[dp(14), dp(8)], spacing=dp(4))
+        default_country = "Türkiye" if "Türkiye" in LOCATIONS else next(iter(LOCATIONS))
+        first_city = sorted(LOCATIONS[default_country], key=norm)[0]
+        place = {"v": (default_country, first_city)}
 
         def field(text, default=""):
-            label(dlg, text, 9, fg=C["muted"], anchor="w").pack(fill="x")
-            e = ttk.Entry(dlg, width=34)
-            e.insert(0, default)
-            e.pack(fill="x", pady=(2, 12))
+            form.add_widget(Txt(text, 9, color=C["muted"]))
+            e = make_input(text=default)
+            form.add_widget(e)
+            form.add_widget(Widget(size_hint_y=None, height=dp(6)))
             return e
 
         name_e = field("Ad soyad")
         date_e = field("Doğum tarihi (YYYY-AA-GG)", "1990-01-01")
         time_e = field("Doğum saati (SS:DD)", "12:00")
-        label(dlg, "Doğum yeri", 9, fg=C["muted"], anchor="w").pack(fill="x")
-        country_combo = ttk.Combobox(dlg, values=list(LOCATIONS), state="readonly", width=32)
-        country_combo.set("Türkiye")
-        country_combo.pack(fill="x", pady=(2, 8))
-        combo = ttk.Combobox(dlg, state="readonly", width=32)
-        combo.pack(fill="x", pady=(0, 18))
+        form.add_widget(Txt("Doğum yeri", 9, color=C["muted"]))
 
-        def load_cities(*_):
-            cs = sorted(LOCATIONS[country_combo.get()], key=self._norm)
-            combo.configure(values=cs)
-            combo.set(cs[0])
+        def place_text():
+            return f"{place['v'][1]}, {place['v'][0]}"
 
-        country_combo.bind("<<ComboboxSelected>>", load_cities)
-        load_cities()
+        def choose_place():
+            def picked(country, city):
+                place["v"] = (country, city)
+                place_btn.text = place_text()
+                loc_pop.dismiss()
+
+            loc_pop = make_popup("Doğum yeri seçin",
+                                 LocationPicker(place["v"], False, picked),
+                                 size_hint=(0.94, 0.92))
+
+        place_btn = FlatButton(place_text(), choose_place, C["panel"], C["text"], fz=10)
+        form.add_widget(place_btn)
+
+        scroll = ScrollView(do_scroll_x=False, bar_width=dp(4))
+        scroll.add_widget(form)
+        root = BoxLayout(orientation="vertical", spacing=dp(8), padding=dp(8))
+        root.add_widget(scroll)
 
         def save():
-            name, date, time = name_e.get().strip(), date_e.get().strip(), time_e.get().strip()
+            name, date, time = name_e.text.strip(), date_e.text.strip(), time_e.text.strip()
             if not name:
-                messagebox.showerror("Eksik bilgi", "Lütfen bir isim girin.", parent=dlg)
+                self.alert("Eksik bilgi", "Lütfen bir isim girin.")
                 return
             try:
                 datetime.strptime(date, "%Y-%m-%d")
                 datetime.strptime(time, "%H:%M")
             except ValueError:
-                messagebox.showerror("Hatalı biçim",
-                                     "Tarih YYYY-AA-GG, saat SS:DD biçiminde olmalı.", parent=dlg)
+                self.alert("Hatalı biçim", "Tarih YYYY-AA-GG, saat SS:DD biçiminde olmalı.")
                 return
             self.people.append({"name": name, "date": date, "time": time,
-                                "city": combo.get(), "country": country_combo.get()})
+                                "city": place["v"][1], "country": place["v"][0]})
             self.save_people()
-            dlg.destroy()
+            pop.dismiss()
             self.show_people()
 
-        flat_button(dlg, "Kaydet", save, C["accent_dark"], pady=10).pack(fill="x")
+        root.add_widget(FlatButton("Kaydet", save, C["accent_dark"]))
+        pop = make_popup("Yeni kişi", root, size_hint=(0.94, 0.9))
 
     def delete_person(self, idx):
-        if messagebox.askyesno("Kişiyi sil", f"{self.people[idx]['name']} silinsin mi?"):
+        name = self.people[idx]["name"]
+
+        def do():
             del self.people[idx]
             self.save_people()
             self.show_people()
+
+        self.confirm("Kişiyi sil", f"{name} silinsin mi?", do)
 
     def open_chart(self, idx):
         self.kind, self.person = "person", self.people[idx]
         try:
             self.natal = calc_natal(self.person)
         except Exception as e:
-            messagebox.showerror("Hesaplama hatası", f"Natal harita hesaplanamadı:\n{e}")
+            self.alert("Hesaplama hatası", f"Natal harita hesaplanamadı:\n{e}")
             return
         self.transit_dt = self.now_local()
         self.show_chart()
@@ -724,184 +1349,132 @@ class App(tk.Tk):
         page = self._new_page()
         back = self.show_main_menu if self.kind == "now" else self.show_people
         self.title_lbl = self._header(page, "", back)
+        self.dirty = set()
+        self.comment_sig = None
 
-        tabs = tk.Frame(page, bg=C["navy"])
-        tabs.pack(fill="x")
+        tabs = Panel(bg=C["navy"], size_hint_y=None, height=dp(46), padding=[dp(6), 0],
+                     spacing=dp(2))
         self.tab_widgets = {}
         for key, txt in (("chart", "Harita"), ("tables", "Tablolar"),
                          ("comments", "Yorumlar"), ("aspects", "Açılar")):
-            f = tk.Frame(tabs, bg=C["navy"], cursor="hand2")
-            f.pack(side="left", padx=(14, 0))
-            lbl = label(f, txt, 12, True, bg=C["navy"], fg=C["navy_text"], padx=6, pady=8)
-            lbl.pack()
-            ul = tk.Frame(f, height=3, bg=C["navy"])
-            ul.pack(fill="x")
-            for w in (f, lbl, ul):
-                w.bind("<Button-1>", lambda e, k=key: self.select_tab(k))
-            self.tab_widgets[key] = (lbl, ul)
+            tab = TabButton(txt, lambda k=key: self.select_tab(k))
+            tabs.add_widget(tab)
+            self.tab_widgets[key] = tab
+        page.add_widget(tabs)
 
+        self.body = Panel(orientation="vertical")
+        page.add_widget(self.body)
         self.build_bottom(page)
-        body = tk.Frame(page, bg=C["bg"])
-        body.pack(fill="both", expand=True)
-        self.tab_frames = {k: tk.Frame(body, bg=C["bg"]) for k in self.tab_widgets}
-        self.build_chart_tab()
-        self.tbl = self._tree(self.tab_frames["tables"], (
-            ("g", "Gezegen", 120, "w", False), ("n", "Natal", 128, "w", True),
-            ("e", "Ev", 32, "center", False), ("t", "Transit", 128, "w", True),
-            ("te", "Ev", 32, "center", False)))
-        self.asp_tbl = self._tree(self.tab_frames["aspects"], (
-            ("a", "", 130, "w", True), ("asp", "", 110, "w", False),
-            ("b", "", 130, "w", True), ("orb", "", 60, "center", False)))
-        for name, cfg in ASPECTS.items():
-            self.asp_tbl.tag_configure(name, foreground=cfg["color"])
 
-        self.build_comments_tab()
-
+        self.tbl = DataTable([("g", 1.55, "left"), ("n", 1.65, "left"), ("e", 0.45, "center"),
+                              ("t", 1.65, "left"), ("te", 0.45, "center")])
+        self.asp_tbl = DataTable([("a", 1.4, "left"), ("asp", 1.2, "left"),
+                                  ("b", 1.4, "left"), ("orb", 0.7, "center")])
+        self.frames = {"chart": self.build_chart_tab(), "tables": self.tbl,
+                       "comments": self.build_comments_tab(), "aspects": self.asp_tbl}
         self.select_tab("chart")
         self.set_mode(self.mode)
 
     def select_tab(self, key):
-        for k, f in self.tab_frames.items():
-            f.pack_forget()
-            lbl, ul = self.tab_widgets[k]
-            lbl.configure(fg="white" if k == key else C["navy_text"])
-            ul.configure(bg=C["accent"] if k == key else C["navy"])
-        self.tab_frames[key].pack(fill="both", expand=True)
-        self.unbind_all("<MouseWheel>")
-        if key == "comments" and hasattr(self, "comments_canvas"):
-            self.bind_all(
-                "<MouseWheel>",
-                lambda e: self.comments_canvas.yview_scroll(-1 if e.delta > 0 else 1, "units"))
+        self.current_tab = key
+        for k, tab in self.tab_widgets.items():
+            tab.set_active(k == key)
+        self.body.clear_widgets()
+        self.body.add_widget(self.frames[key])
+        self.render(key)
 
     def build_chart_tab(self):
-        f = self.tab_frames["chart"]
-        info = tk.Frame(f, bg=C["bg"])
-        info.pack(fill="x", padx=16, pady=(12, 2))
+        f = Panel(orientation="vertical")
         if self.kind == "now":
-            label(info, "Transit", 13, True, anchor="w").pack(fill="x")
-            self.info_now = label(info, "", 9, justify="left", anchor="nw")
-            self.info_now.pack(fill="x")
+            info = VStack(padding=[dp(16), dp(12), dp(16), dp(2)], spacing=dp(2))
+            info.add_widget(Txt("Transit", 13, True))
+            self.info_now = Txt("", 9)
+            info.add_widget(self.info_now)
         else:
-            info.columnconfigure((0, 1), weight=1, uniform="i")
+            info = GridLayout(cols=2, size_hint_y=None, padding=[dp(16), dp(12), dp(16), dp(2)],
+                              spacing=dp(2))
+            info.bind(minimum_height=info.setter("height"))
             n, p = self.natal, self.person
-            label(info, p["name"], 13, True, anchor="w").grid(row=0, column=0, sticky="w")
-            label(info, f"{dot_date(p['date'])} {p['time']} {n['gmt']}\n"
-                        f"{p['city']}, {p['country']}\n"
-                        f"Enlem {n['lat']:.2f}  Boylam {n['lon']:.2f}",
-                  9, justify="left", anchor="nw").grid(row=1, column=0, sticky="nw")
-            self.info_tr_title = label(info, "Transit", 13, True, fg=C["transit"], anchor="w")
-            self.info_tr_title.grid(row=0, column=1, sticky="w")
-            self.info_tr = label(info, "", 9, fg=C["transit"], justify="left", anchor="nw")
-            self.info_tr.grid(row=1, column=1, sticky="nw")
-        self.chart = ChartCanvas(f)
-        self.chart.pack(fill="both", expand=True)
+            info.add_widget(Txt(p["name"], 13, True))
+            self.info_tr_title = Txt("Transit", 13, True, C["transit"])
+            info.add_widget(self.info_tr_title)
+            info.add_widget(Txt(f"{dot_date(p['date'])} {p['time']} {n['gmt']}\n"
+                                f"{p['city']}, {p['country']}\n"
+                                f"Enlem {n['lat']:.2f}  Boylam {n['lon']:.2f}", 9))
+            self.info_tr = Txt("", 9, color=C["transit"])
+            info.add_widget(self.info_tr)
+        f.add_widget(info)
+        self.chart = ChartCanvas()
+        f.add_widget(self.chart)
+        return f
 
     def build_comments_tab(self):
-        f = self.tab_frames["comments"]
-        wrap = tk.Frame(f, bg=C["bg"])
-        wrap.pack(fill="both", expand=True)
-        cv = tk.Canvas(wrap, bg=C["bg"], highlightthickness=0)
-        sb = ttk.Scrollbar(wrap, orient="vertical", command=cv.yview)
-        inner = tk.Frame(cv, bg=C["bg"])
-        win = cv.create_window((0, 0), window=inner, anchor="nw")
-
-        inner.bind("<Configure>", lambda e: cv.configure(scrollregion=cv.bbox("all")))
-
-        def on_cfg(e):
-            cv.itemconfigure(win, width=e.width)
-            for lbl in getattr(self, "comment_labels", []):
-                try:
-                    lbl.configure(wraplength=max(200, e.width - 40))
-                except tk.TclError:
-                    pass
-        cv.bind("<Configure>", on_cfg)
-
-        cv.configure(yscrollcommand=sb.set)
-        cv.pack(side="left", fill="both", expand=True)
-        sb.pack(side="right", fill="y")
-        self.comments_inner = inner
-        self.comments_canvas = cv
-        self.comment_labels = []
-
-    @staticmethod
-    def _tree(parent, specs):
-        t = ttk.Treeview(parent, columns=[s[0] for s in specs], show="headings",
-                         selectmode="none")
-        for col, txt, width, anchor, stretch in specs:
-            t.heading(col, text=txt, anchor=anchor)
-            t.column(col, width=width, anchor=anchor, stretch=stretch)
-        sb = ttk.Scrollbar(parent, orient="vertical", command=t.yview)
-        t.configure(yscrollcommand=sb.set)
-        sb.pack(side="right", fill="y")
-        t.pack(fill="both", expand=True, padx=(8, 0), pady=8)
-        return t
-
-    def _wheel_shift(self, event, unit):
-        self.shift(unit, 1 if event.delta > 0 else -1)
-        return "break"
+        scroll = ScrollView(do_scroll_x=False, bar_width=dp(4))
+        self.comments_inner = VStack(padding=[0, 0, 0, dp(16)])
+        scroll.add_widget(self.comments_inner)
+        return scroll
 
     def build_bottom(self, page):
-        bar = tk.Frame(page, bg=C["panel"])
-        bar.pack(side="bottom", fill="x")
-        tk.Frame(bar, height=1, bg=C["line"]).pack(fill="x")
-        row = tk.Frame(bar, bg=C["panel"])
-        row.pack(fill="x", padx=14, pady=(10, 8))
+        self.bar = VStack(bg=C["panel"])
+        self.bar.add_widget(hline())
+        self.row = Panel(orientation="horizontal", size_hint_y=None, height=dp(62),
+                         padding=[dp(14), dp(10), dp(14), dp(8)])
+        self.bar.add_widget(self.row)
 
-        zoom_frame = tk.Frame(row, bg=C["panel"])
-        zoom_frame.pack(side="left")
+        self.zoom_frame = Panel(orientation="horizontal", size_hint_x=None, width=dp(82),
+                                spacing=dp(6))
+        self.zoom_frame.add_widget(RoundBtn("+", self.zoom_in, size=38, bg=C["navy"]))
+        self.zoom_frame.add_widget(RoundBtn("-", self.zoom_out, size=38, bg=C["navy"]))
 
-        def zoom_in():
-            if getattr(self, "chart", None):
-                self.chart.zoom_in()
+        self.tr_controls = Panel(orientation="horizontal", size_hint_x=None, spacing=dp(8))
+        self.tr_controls.bind(minimum_width=self.tr_controls.setter("width"))
+        self.step_btn = FlatButton(STEPS[self.step_idx][0], self.cycle_step, C["seg"],
+                                   C["text"], fz=10, height=42, size_hint_x=None, width=dp(84))
+        self.step_btn.pos_hint = {"center_y": 0.5}
+        self.tr_controls.add_widget(self.step_btn)
+        self.tr_controls.add_widget(RoundBtn("↺", self.go_now, size=42, bg="#5B6B8C"))
+        self.play_btn = RoundBtn("▶", self.toggle_play, size=42)
+        self.tr_controls.add_widget(self.play_btn)
 
-        def zoom_out():
-            if getattr(self, "chart", None):
-                self.chart.zoom_out()
+        self.gear = RoundBtn("⚙", self.open_settings, size=42, bg="#5B6B8C")
 
-        RoundButton(zoom_frame, "+", zoom_in, size=34, bg=C["navy"]).pack(side="left", padx=(0, 6))
-        RoundButton(zoom_frame, "-", zoom_out, size=34, bg=C["navy"]).pack(side="left")
-
-        RoundButton(row, "⚙", self.open_settings, bg="#5B6B8C").pack(side="right")
-
-        self.tr_controls = tk.Frame(row, bg=C["panel"])
-        self.step_lbl = label(self.tr_controls, STEPS[self.step_idx][0], 10, True, bg=C["seg"],
-                              padx=10, pady=7, cursor="hand2")
-        self.step_lbl.pack(side="left", padx=(0, 8))
-        self.step_lbl.bind("<Button-1>", lambda e: self.cycle_step())
-        RoundButton(self.tr_controls, "↺", self.go_now, bg="#5B6B8C").pack(side="left")
-        self.play_btn = RoundButton(self.tr_controls, "▶", self.toggle_play)
-        self.play_btn.pack(side="left", padx=(8, 0))
-
-        self.spin_row = tk.Frame(bar, bg=C["panel"])
+        self.spin_row = Panel(orientation="horizontal", size_hint_y=None, height=dp(68),
+                              padding=[dp(12), 0, dp(12), dp(14)], spacing=dp(4))
         self.spin_vals = {}
-        for i, unit in enumerate(("year", "month", "day", "hour", "minute")):
-            cell = tk.Frame(self.spin_row, bg="white", highlightthickness=1,
-                            highlightbackground=C["line"])
-            cell.grid(row=0, column=i, sticky="nsew", padx=2)
-            self.spin_row.columnconfigure(i, weight=1, uniform="sp")
-            cell.columnconfigure(0, weight=1)
-            val = label(cell, "", 15, True, bg="white")
-            val.grid(row=0, column=0, rowspan=2, sticky="nsew", padx=(4, 0), pady=6)
-            arrows = []
-            for r, (txt, d, anchor) in enumerate((("▲", 1, "s"), ("▼", -1, "n"))):
-                a = label(cell, txt, 8, sym=True, bg="white", fg=C["muted"], cursor="hand2")
-                a.grid(row=r, column=1, sticky=anchor, padx=5)
-                a.bind("<Button-1>", lambda e, u=unit, d=d: self.shift(u, d))
-                arrows.append(a)
-            for w in (cell, val, *arrows):
-                w.bind("<MouseWheel>", lambda e, u=unit: self._wheel_shift(e, u))
-            self.spin_vals[unit] = val
+        for unit in ("year", "month", "day", "hour", "minute"):
+            cell = SpinCell(unit, self.shift)
+            self.spin_row.add_widget(cell)
+            self.spin_vals[unit] = cell.val
+        page.add_widget(self.bar)
+
+    def layout_bottom(self):
+        self.row.clear_widgets()
+        self.row.add_widget(self.zoom_frame)
+        self.row.add_widget(Widget())
+        if self.mode == "Transit":
+            self.row.add_widget(self.tr_controls)
+            self.row.add_widget(Widget(size_hint_x=None, width=dp(8)))
+        self.row.add_widget(self.gear)
+        if self.mode == "Transit":
+            if self.spin_row.parent is None:
+                self.bar.add_widget(self.spin_row)
+        elif self.spin_row.parent is not None:
+            self.bar.remove_widget(self.spin_row)
+
+    def zoom_in(self):
+        if self.chart is not None:
+            self.chart.zoom_in()
+
+    def zoom_out(self):
+        if self.chart is not None:
+            self.chart.zoom_out()
 
     def set_mode(self, mode):
         self.mode = mode
-        self.title_lbl.configure(text="Şu An" if self.kind == "now" else f"{mode} Harita")
-        if mode == "Transit":
-            self.tr_controls.pack(side="right", padx=(0, 8))
-            self.spin_row.pack(fill="x", padx=12, pady=(0, 12))
-        else:
+        self.title_lbl.text = "Şu An" if self.kind == "now" else f"{mode} Harita"
+        if mode != "Transit":
             self.stop_play()
-            self.tr_controls.pack_forget()
-            self.spin_row.pack_forget()
+        self.layout_bottom()
         self.refresh()
 
     @staticmethod
@@ -931,122 +1504,87 @@ class App(tk.Tk):
 
     def cycle_step(self):
         self.step_idx = (self.step_idx + 1) % len(STEPS)
-        self.step_lbl.configure(text=STEPS[self.step_idx][0])
+        self.step_btn.text = STEPS[self.step_idx][0]
 
     def toggle_play(self):
         self.playing = not self.playing
-        self.play_btn.set_text("⏸" if self.playing else "▶")
+        self.play_btn.set_text("‖" if self.playing else "▶")
         if self.playing:
             self._tick()
 
-    def _tick(self):
+    def _tick(self, *_):
+        self.job = None
         if self.playing:
             self.shift(*STEPS[self.step_idx][1])
             if self.playing:
-                self._job = self.after(350, self._tick)
+                self.job = Clock.schedule_once(self._tick, 0.35)
 
     def stop_play(self):
         self.playing = False
-        if self._job is not None:
-            try:
-                self.after_cancel(self._job)
-            except Exception:
-                pass
-            self._job = None
+        if self.job is not None:
+            self.job.cancel()
+            self.job = None
         btn = getattr(self, "play_btn", None)
         if btn is not None:
-            try:
-                btn.set_text("▶")
-            except tk.TclError:
-                pass
+            btn.set_text("▶")
+
+    def open_location_dialog(self, on_done):
+        def picked(country, city):
+            self.tloc = (country, city)
+            loc_pop.dismiss()
+            on_done()
+            self.refresh()
+
+        loc_pop = make_popup("Şehir Arayın", LocationPicker(self.tloc, True, picked),
+                             size_hint=(0.94, 0.92))
 
     def open_settings(self):
-        dlg = tk.Toplevel(self)
-        dlg.title("Harita ayarları")
-        dlg.configure(bg=C["bg"], padx=22, pady=18)
-        dlg.transient(self)
-        dlg.resizable(False, False)
-        dlg._vars = []
+        box = VStack(padding=[dp(14), dp(8)], spacing=dp(4))
 
         if self.mode == "Transit":
-            label(dlg, "Şehir Arayın:", 12, True, anchor="w").pack(fill="x", pady=(0, 6))
-            q_var = tk.StringVar()
-            dlg._vars.append(q_var)
-            ttk.Entry(dlg, textvariable=q_var, width=34).pack(fill="x")
-            cbox = ttk.Combobox(dlg, values=["Tüm ülkeler"] + list(LOCATIONS),
-                                state="readonly", width=32)
-            cbox.set(self.tloc[0])
-            cbox.pack(fill="x", pady=6)
-            lf = tk.Frame(dlg, bg=C["bg"])
-            lf.pack(fill="x")
-            lb = tk.Listbox(lf, height=7, activestyle="none", exportselection=False,
-                            font=(FONT_UI, 10), relief="flat", highlightthickness=1,
-                            highlightbackground=C["line"], selectbackground=C["accent_dark"])
-            lsb = ttk.Scrollbar(lf, orient="vertical", command=lb.yview)
-            lb.configure(yscrollcommand=lsb.set)
-            lb.pack(side="left", fill="x", expand=True)
-            lsb.pack(side="right", fill="y")
-            cur = label(dlg, "", 10, True, fg=C["transit"], anchor="w")
-            cur.pack(fill="x", pady=(6, 0))
-            items = []
+            box.add_widget(Txt("Transit konumu", 12, True, pad=(0, 4)))
 
-            def show_current():
-                cur.configure(text=f"Seçili: {self.tloc[1]}, {self.tloc[0]}")
+            def loc_text():
+                return f"{self.tloc[1]}, {self.tloc[0]}"
 
-            def fill(*_):
-                lb.delete(0, "end")
-                items.clear()
-                q, want = self._norm(q_var.get().strip()), cbox.get()
-                for country, cities in LOCATIONS.items():
-                    if want not in ("Tüm ülkeler", country):
-                        continue
-                    for city in sorted(cities, key=self._norm):
-                        if q in self._norm(city):
-                            items.append((country, city))
-                            lb.insert("end", f"{city}  ({country})" if want == "Tüm ülkeler" else city)
-                if self.tloc in items:
-                    i = items.index(self.tloc)
-                    lb.selection_set(i)
-                    lb.see(i)
+            def refresh_text():
+                loc_btn.text = loc_text()
 
-            def pick(_e=None):
-                sel = lb.curselection()
-                if sel:
-                    self.tloc = items[sel[0]]
-                    show_current()
-                    self.refresh()
+            loc_btn = FlatButton(loc_text(), lambda: self.open_location_dialog(refresh_text),
+                                 C["panel"], C["transit"], fz=10)
+            box.add_widget(loc_btn)
+            box.add_widget(Widget(size_hint_y=None, height=dp(8)))
+            box.add_widget(hline())
+            box.add_widget(Widget(size_hint_y=None, height=dp(8)))
 
-            q_var.trace_add("write", fill)
-            cbox.bind("<<ComboboxSelected>>", fill)
-            lb.bind("<<ListboxSelect>>", pick)
-            show_current()
-            fill()
-            tk.Frame(dlg, height=1, bg=C["line"]).pack(fill="x", pady=14)
-
-        label(dlg, "Gösterilecek açılar", 12, True, anchor="w").pack(fill="x", pady=(0, 10))
+        box.add_widget(Txt("Gösterilecek açılar", 12, True, pad=(0, 4)))
         for name, cfg in ASPECTS.items():
-            var = tk.BooleanVar(value=self.aspect_on[name])
-            dlg._vars.append(var)
-
-            def toggle(n=name, v=var):
-                self.aspect_on[n] = v.get()
+            def toggle(v, n=name):
+                self.aspect_on[n] = v
                 self.refresh()
 
-            row = tk.Frame(dlg, bg=C["bg"])
-            row.pack(fill="x", pady=2)
-            tk.Frame(row, width=12, height=12, bg=cfg["color"]).pack(side="left", padx=(0, 8))
-            ttk.Checkbutton(row, text=f"{name} ({cfg['angle']}°)", variable=var,
-                            command=toggle).pack(side="left")
+            box.add_widget(ToggleRow(f"{name} ({cfg['angle']}°)", self.aspect_on[name],
+                                     toggle, chip=cfg["color"]))
         if self.kind == "person" and self.mode == "Transit":
-            ttk.Checkbutton(dlg, text="Transit modunda natal açılarını da göster",
-                            variable=self.natal_in_transit,
-                            command=self.refresh).pack(anchor="w", pady=(14, 0))
-        flat_button(dlg, "Tamam", dlg.destroy, C["accent_dark"], pady=9).pack(fill="x", pady=(18, 0))
+            def toggle_natal(v):
+                self.natal_in_transit = v
+                self.refresh()
+
+            box.add_widget(Widget(size_hint_y=None, height=dp(8)))
+            box.add_widget(ToggleRow("Transit modunda natal açılarını da göster",
+                                     self.natal_in_transit, toggle_natal))
+
+        scroll = ScrollView(do_scroll_x=False, bar_width=dp(4))
+        scroll.add_widget(box)
+        root = BoxLayout(orientation="vertical", spacing=dp(8), padding=dp(8))
+        root.add_widget(scroll)
+        pop = make_popup("Harita ayarları", root, size_hint=(0.94, 0.9))
+        root.add_widget(FlatButton("Tamam", pop.dismiss, C["accent_dark"]))
 
     def refresh(self):
-        if getattr(self, "chart", None) is None or (self.kind == "person" and self.natal is None):
+        if self.chart is None or (self.kind == "person" and self.natal is None):
             return
-        transit, extra, legend = None, [], "Natal"
+        transit, extra, legend, gmt = None, [], "Natal", ""
         try:
             lat, lon, _, place = self.tloc_info()
             if self.kind == "now":
@@ -1058,73 +1596,81 @@ class App(tk.Tk):
             if self.kind == "person" and self.mode == "Transit":
                 tsky = self.sky_at(self.transit_dt)
                 transit, gmt = tsky["planets"], tsky["gmt"]
-                if self.natal_in_transit.get():
+                if self.natal_in_transit:
                     extra = aspects
                 aspects = find_aspects(transit, n["planets"], self.aspect_on)
         except Exception as e:
             self.stop_play()
-            messagebox.showerror("Hesaplama hatası", f"Bir hata oluştu:\n{e}")
+            self.alert("Hesaplama hatası", f"Bir hata oluştu:\n{e}")
             return
 
         stamp = f"{self.transit_dt.strftime('%d.%m.%Y %H:%M')} {gmt}" if (
             self.kind == "now" or transit is not None) else ""
         coords = f"{stamp}\n{place}\nEnlem {lat:.2f}  Boylam {lon:.2f}"
-        if self.kind == "now":
-            self.info_now.configure(text=f"{coords}\nGeosentrik, Tropikal\nPlasidus")
-        else:
-            self.info_tr_title.configure(text="Transit" if transit else "")
-            self.info_tr.configure(text=coords if transit else "")
+        self.state = {"n": n, "transit": transit, "aspects": aspects, "extra": extra,
+                      "legend": legend, "coords": coords}
 
         if stamp:
             for unit, fmt in (("year", "%Y"), ("day", "%d"), ("hour", "%H"), ("minute", "%M")):
-                self.spin_vals[unit].configure(text=self.transit_dt.strftime(fmt))
-            self.spin_vals["month"].configure(text=MONTHS_SHORT[self.transit_dt.month - 1])
+                self.spin_vals[unit].text = self.transit_dt.strftime(fmt)
+            self.spin_vals["month"].text = MONTHS_SHORT[self.transit_dt.month - 1]
 
-        self.fill_tables(transit)
-        self.fill_aspects(aspects, transit is not None)
-        self.chart.set_data(self.chart_data(n, aspects, transit, extra, legend))
-        self.fill_comments()
+        self.dirty = {"chart", "tables", "comments", "aspects"}
+        self.render(self.current_tab)
+
+    def render(self, key):
+        if self.state is None or key not in self.dirty:
+            return
+        self.dirty.discard(key)
+        s = self.state
+        if key == "chart":
+            if self.kind == "now":
+                self.info_now.text = f"{s['coords']}\nGeosentrik, Tropikal\nPlasidus"
+            else:
+                self.info_tr_title.text = "Transit" if s["transit"] else ""
+                self.info_tr.text = s["coords"] if s["transit"] else ""
+            self.chart.set_data(self.chart_data(s["n"], s["aspects"], s["transit"],
+                                                s["extra"], s["legend"]))
+        elif key == "tables":
+            self.fill_tables(s["transit"])
+        elif key == "aspects":
+            self.fill_aspects(s["aspects"], s["transit"] is not None)
+        elif key == "comments":
+            self.fill_comments()
 
     def fill_tables(self, transit):
-        n, t = self.natal, self.tbl
-        t.delete(*t.get_children())
-        t.heading("n", text="Konum" if self.kind == "now" else "Natal", anchor="w")
-        t.configure(displaycolumns=("g", "n", "e", "t", "te") if transit else ("g", "n", "e"))
-        t.insert("", "end", values=("AC  Yükselen", pos_text(n["asc"]), 1, "", ""))
-        t.insert("", "end", values=("MC  Tepe", pos_text(n["mc"]), 10, "", ""))
+        n = self.natal
+        headers = {"g": "Gezegen", "n": "Konum" if self.kind == "now" else "Natal",
+                   "e": "Ev", "t": "Transit", "te": "Ev"}
+        rows = [{"g": "AC  Yükselen", "n": pos_text(n["asc"]), "e": "1"},
+                {"g": "MC  Tepe", "n": pos_text(n["mc"]), "e": "10"}]
         for i, p in enumerate(n["planets"]):
             tp = transit[i] if transit else None
-            t.insert("", "end", values=(
-                f"{p['sym']} {p['name']}", pos_text(p["lon"], p["retro"]),
-                house_of(p["lon"], n["cusps"]),
-                pos_text(tp["lon"], tp["retro"]) if tp else "",
-                house_of(tp["lon"], n["cusps"]) if tp else ""))
+            rows.append({"g": f"{p['sym']} {p['name']}",
+                         "n": pos_text(p["lon"], p["retro"]),
+                         "e": str(house_of(p["lon"], n["cusps"])),
+                         "t": pos_text(tp["lon"], tp["retro"]) if tp else "",
+                         "te": str(house_of(tp["lon"], n["cusps"])) if tp else ""})
+        visible = ["g", "n", "e", "t", "te"] if transit else ["g", "n", "e"]
+        self.tbl.update(headers, rows, visible)
 
     def fill_aspects(self, aspects, is_transit):
-        t = self.asp_tbl
-        t.delete(*t.get_children())
         first, second = ("Transit", "Natal") if is_transit else ("Gezegen", "Gezegen")
-        for col, txt, anchor in (("a", first, "w"), ("asp", "Açı", "w"),
-                                 ("b", second, "w"), ("orb", "Orb", "center")):
-            t.heading(col, text=txt, anchor=anchor)
+        headers = {"a": first, "asp": "Açı", "b": second, "orb": "Orb"}
+        rows, colors = [], []
         if not aspects:
-            t.insert("", "end", values=("Seçili açı bulunamadı", "", "", ""))
+            rows.append({"a": "Seçili açı bulunamadı"})
+            colors.append(C["muted"])
         for a in sorted(aspects, key=lambda x: x["orb"]):
-            t.insert("", "end", tags=(a["name"],), values=(
-                f"{a['a']['sym']} {a['a']['name']}", a["name"],
-                f"{a['b']['sym']} {a['b']['name']}", f"{a['orb']:.1f}°"))
+            rows.append({"a": f"{a['a']['sym']} {a['a']['name']}", "asp": a["name"],
+                         "b": f"{a['b']['sym']} {a['b']['name']}", "orb": f"{a['orb']:.1f}°"})
+            colors.append(ASPECTS[a["name"]]["color"])
+        self.asp_tbl.update(headers, rows, ["a", "asp", "b", "orb"], colors)
 
     def fill_comments(self):
-        if not hasattr(self, "comments_inner"):
-            return
-        inner = self.comments_inner
-        for w in inner.winfo_children():
-            w.destroy()
-        self.comment_labels = []
         n = self.natal
         if not n:
             return
-
         sections = [("Yükselen", "yukselen", n["asc"])]
         planet_map = {p["name"]: p for p in n["planets"]}
         for cat_key, pname in (("gunes", "Güneş"), ("ay", "Ay"),
@@ -1135,29 +1681,100 @@ class App(tk.Tk):
             if pname in planet_map:
                 sections.append((pname, cat_key, planet_map[pname]["lon"]))
 
-        width = max(280, self.comments_canvas.winfo_width() - 40)
+        sig = tuple((cat, dms(lon)[0]) for _, cat, lon in sections)
+        if sig == self.comment_sig:
+            return
+        self.comment_sig = sig
 
+        inner = self.comments_inner
+        inner.clear_widgets()
         for title, cat_key, lon in sections:
             idx = dms(lon)[0]
-            sign_name, sign_sym = ZODIAC_NAMES[idx], ZODIAC_SIGNS[idx]
-            key = SIGN_KEYS[idx]
-
-            block = tk.Frame(inner, bg=C["bg"])
-            block.pack(fill="x", padx=18, pady=(14, 0))
-
-            hdr = tk.Frame(block, bg=C["bg"])
-            hdr.pack(fill="x")
-            label(hdr, title, 11, True, fg=C["muted"], anchor="w").pack(fill="x")
-            label(hdr, f"{sign_sym} {sign_name}", 14, True, anchor="w").pack(fill="x")
-            tk.Frame(block, height=1, bg=C["line"]).pack(fill="x", pady=(6, 6))
-
-            text = self.comments.get(cat_key, {}).get(key, "")
+            text = self.comments.get(cat_key, {}).get(SIGN_KEYS[idx], "")
             if not text:
                 text = "Bu konum için yorum bulunamadı."
-            lbl = label(block, text, 10, justify="left", anchor="w",
-                        wraplength=width)
-            lbl.pack(fill="x")
-            self.comment_labels.append(lbl)
+            block = VStack(padding=[dp(18), dp(14), dp(18), 0], spacing=dp(4))
+            block.add_widget(Txt(title, 11, True, C["muted"]))
+            block.add_widget(Txt(f"{ZODIAC_SIGNS[idx]} {ZODIAC_NAMES[idx]}", 14, True))
+            block.add_widget(Widget(size_hint_y=None, height=dp(2)))
+            block.add_widget(hline())
+            block.add_widget(Widget(size_hint_y=None, height=dp(4)))
+            block.add_widget(Txt(text, 10))
+            inner.add_widget(block)
+
+
+class DijitalIkizApp(App):
+    title = "Dijital İkiz"
+
+    def build(self):
+        Window.clearcolor = rgba(C["bg"])
+        if MOBILE:
+            Window.softinput_mode = "below_target"
+        Window.bind(on_keyboard=self.on_key)
+        # X (pencere kapatma) düğmesi için özel handler bağla.
+        # Böylece X'e basıldığında "Çıkış" tuşundaki aynı güvenli, ertelenmiş
+        # kapatma akışı uygulanır.
+        Window.bind(on_request_close=self.on_request_close)
+        if not LOCATIONS:
+            box = Panel(bg=C["bg"], orientation="vertical", padding=dp(20), spacing=dp(16))
+            box.add_widget(Txt(f"Konum dosyası bulunamadı veya okunamadı:\n{LOCATIONS_FILE}",
+                               11, color=C["danger"]))
+            box.add_widget(Widget())
+            box.add_widget(FlatButton("Çıkış", self.stop, C["danger"]))
+            self.ui = None
+            return box
+        self.ui = DijitalIkiz(self.user_data_dir)
+        return self.ui
+
+    def on_key(self, window, key, *args):
+        if key != 27:
+            return False
+        if self.ui is not None and self.ui.back_action is not None:
+            self.ui.back_action()
+            return True
+        Clock.schedule_once(lambda dt: self.stop(), 0)
+        return True
+
+    def on_request_close(self, *args):
+        """Pencere üstündeki X düğmesine basıldığında çalışır.
+        Sonsuz döngüye girmemek için _closing bayrağı kullanılır.
+        Kapatma işlemi, olay dağıtımı bittikten sonra (bir sonraki karede)
+        yapılır; böylece Kivy ana döngüsü temiz kapanır."""
+        if getattr(self, "_closing", False):
+            return False  # İkinci çağrıda varsayılan kapatmaya izin ver
+        self._closing = True
+        ui = getattr(self, "ui", None)
+        if ui is not None:
+            try:
+                ui.stop_play()
+            except Exception:
+                pass
+
+        def _stop(dt):
+            try:
+                app = App.get_running_app()
+                if app is not None:
+                    app.stop()
+            except Exception:
+                pass
+            try:
+                Window.close()
+            except Exception:
+                pass
+
+        Clock.schedule_once(_stop, 0)
+        return True  # Varsayılan kapatmayı iptal et; kendi _stop'umuz halledecek
+
+    def on_pause(self):
+        return True
+
+    def on_stop(self):
+        try:
+            if self.ui is not None:
+                self.ui.stop_play()
+        except Exception:
+            pass
+
 
 if __name__ == "__main__":
-    App().mainloop()
+    DijitalIkizApp().run()
